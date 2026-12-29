@@ -162,3 +162,27 @@ func (r *CredentialRepository) UpdateLastUsed(
 		Where("id = ? AND status = ?", id, 1).
 		Update("last_used_at", time.Now().UTC()).Error
 }
+
+func (r *CredentialRepository) GetByAssetAndType(
+	ctx context.Context,
+	assetID int64,
+	credentialType string,
+) (*models.Credential, error) {
+	var credential models.Credential
+
+	err := r.db.WithContext(ctx).
+		Where(
+			"asset_id = ? AND credential_type = ? AND status = ?",
+			assetID,
+			credentialType,
+			1,
+		).
+		Order("id DESC").
+		First(&credential).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &credential, nil
+}

@@ -9,12 +9,16 @@ import (
 	"os"
 	"time"
 
+	assetmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/assets"
+	auditmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/audit"
+	authmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/auth"
+	credentialmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
+	remotemodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/remote"
+
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/config"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/database"
-	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/assets"
-	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/audit"
-	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/auth"
-	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote"
+	sshprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote/ssh"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/repository"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/security"
 	"github.com/aoc116/xiagaoxiagmu/backend/pkg/response"
@@ -34,6 +38,8 @@ type Server struct {
 	commit  string
 
 	jwtManager *security.JWTManager
+
+	ticketCleanupStop chan struct{}
 }
 
 func NewServer(
@@ -82,7 +88,7 @@ func NewServer(
 	sessionRepo := repository.NewAuthSessionRepository(db)
 	assetRepo := repository.NewAssetRepository(db)
 
-	authService := auth.NewService(
+	authService := authmodule.NewService(
 		db,
 		userRepo,
 		roleRepo,
@@ -91,14 +97,14 @@ func NewServer(
 		jwtManager,
 	)
 
-	credentialService := credentials.NewService(
+	credentialService := credentialmodule.NewService(
 		credentialRepo,
 		encryptor,
 	)
 
-	auditService := audit.NewService(auditRepo)
+	auditService := auditmodule.NewService(auditRepo)
 
-	assetService := assets.NewService(
+	assetService := assetmodule.NewService(
 		assetRepo,
 		credentialRepo,
 		userRepo,
@@ -117,11 +123,32 @@ func NewServer(
 		os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"),
 		os.Getenv("BOOTSTRAP_ADMIN_EMAIL"),
 	); err != nil {
-		return nil, fmt.Errorf(
-			"initialize administrator: %w",
-			err,
-		)
+		return nil, fmt.Errorf("initialize administrator: %w", err)
 	}
+
+	remoteRegistry := remote.NewRegistry()
+
+	if err := remoteRegistry.Register(
+		"ssh",
+		func() remote.RemoteGateway {
+			return sshprovider.NewClient()
+		},
+	); err != nil {
+		return nil, fmt.Errorf("register SSH gateway: %w", err)
+	}
+
+	ticketManager := remotemodule.NewTicketManager(
+		30*time.Second,
+		10000,
+	)
+
+	remoteService := remotemodule.NewService(
+		assetService,
+		credentialService,
+		remoteRegistry,
+		auditRepo,
+		ticketManager,
+	)
 
 	if cfg.App.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
@@ -131,23 +158,32 @@ func NewServer(
 
 	engine := gin.New()
 
+	ticketCleanupStop := make(chan struct{})
+
 	server := &Server{
-		engine:     engine,
-		config:     cfg,
-		db:         db,
-		logger:     appLogger,
-		version:    version,
-		commit:     commit,
-		jwtManager: jwtManager,
+		engine:            engine,
+		config:            cfg,
+		db:                db,
+		logger:            appLogger,
+		version:           version,
+		commit:            commit,
+		jwtManager:        jwtManager,
+		ticketCleanupStop: ticketCleanupStop,
 	}
+
+	go ticketManager.RunCleanup(
+		ticketCleanupStop,
+		10*time.Second,
+	)
 
 	server.registerMiddleware(auditRepo)
 
 	server.registerRoutes(
-		auth.NewHandler(authService),
-		credentials.NewHandler(credentialService),
-		audit.NewHandler(auditService),
-		assets.NewHandler(assetService),
+		authmodule.NewHandler(authService),
+		credentialmodule.NewHandler(credentialService),
+		auditmodule.NewHandler(auditService),
+		assetmodule.NewHandler(assetService),
+		remotemodule.NewHandler(remoteService),
 		roleRepo,
 	)
 
@@ -163,7 +199,7 @@ func (s *Server) HTTPServer() *http.Server {
 		Addr:              s.config.Address(),
 		Handler:           s.engine,
 		ReadTimeout:       s.config.Server.ReadTimeout,
-		WriteTimeout:      s.config.Server.WriteTimeout,
+		WriteTimeout:      0,
 		IdleTimeout:       s.config.Server.IdleTimeout,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -213,18 +249,16 @@ func (s *Server) registerMiddleware(
 	})
 
 	s.engine.Use(
-		security.AuditMiddleware(
-			auditRepo,
-			s.logger,
-		),
+		security.AuditMiddleware(auditRepo, s.logger),
 	)
 }
 
 func (s *Server) registerRoutes(
-	authHandler *auth.Handler,
-	credentialHandler *credentials.Handler,
-	auditHandler *audit.Handler,
-	assetHandler *assets.Handler,
+	authHandler *authmodule.Handler,
+	credentialHandler *credentialmodule.Handler,
+	auditHandler *auditmodule.Handler,
+	assetHandler *assetmodule.Handler,
+	remoteHandler *remotemodule.Handler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -232,14 +266,12 @@ func (s *Server) registerRoutes(
 	api.GET("/health", s.healthHandler)
 	api.GET("/version", s.versionHandler)
 
-	// Public authentication endpoints.
 	authRoutes := api.Group("/auth")
 	{
 		authRoutes.POST("/login", authHandler.Login)
 		authRoutes.POST("/refresh", authHandler.Refresh)
 	}
 
-	// All routes below require a valid Access Token.
 	protected := api.Group("")
 	protected.Use(security.JWTAuth(s.jwtManager))
 
@@ -248,15 +280,10 @@ func (s *Server) registerRoutes(
 		protected.GET("/auth/me", authHandler.Me)
 		protected.PUT("/auth/password", authHandler.ChangePassword)
 
-		// Asset management.
 		assetRead := protected.Group("/assets")
 		assetRead.Use(
-			security.RequirePermission(
-				roleRepo,
-				"assets.read",
-			),
+			security.RequirePermission(roleRepo, "assets.read"),
 		)
-
 		{
 			assetRead.GET("", assetHandler.List)
 			assetRead.GET("/:id", assetHandler.Get)
@@ -266,12 +293,8 @@ func (s *Server) registerRoutes(
 
 		assetWrite := protected.Group("/assets")
 		assetWrite.Use(
-			security.RequirePermission(
-				roleRepo,
-				"assets.write",
-			),
+			security.RequirePermission(roleRepo, "assets.write"),
 		)
-
 		{
 			assetWrite.POST("", assetHandler.Create)
 			assetWrite.PUT("/:id", assetHandler.Update)
@@ -281,18 +304,9 @@ func (s *Server) registerRoutes(
 
 		assetCredentialRead := protected.Group("/assets")
 		assetCredentialRead.Use(
-			security.RequirePermission(
-				roleRepo,
-				"assets.read",
-			),
+			security.RequirePermission(roleRepo, "assets.read"),
+			security.RequirePermission(roleRepo, "credentials.use"),
 		)
-		assetCredentialRead.Use(
-			security.RequirePermission(
-				roleRepo,
-				"credentials.use",
-			),
-		)
-
 		{
 			assetCredentialRead.GET(
 				"/:id/credentials",
@@ -300,15 +314,10 @@ func (s *Server) registerRoutes(
 			)
 		}
 
-		// Credential management.
 		credentialRead := protected.Group("/credentials")
 		credentialRead.Use(
-			security.RequirePermission(
-				roleRepo,
-				"credentials.use",
-			),
+			security.RequirePermission(roleRepo, "credentials.use"),
 		)
-
 		{
 			credentialRead.GET("", credentialHandler.List)
 			credentialRead.GET("/:id", credentialHandler.Get)
@@ -316,37 +325,48 @@ func (s *Server) registerRoutes(
 
 		credentialWrite := protected.Group("/credentials")
 		credentialWrite.Use(
-			security.RequirePermission(
-				roleRepo,
-				"credentials.write",
-			),
+			security.RequirePermission(roleRepo, "credentials.write"),
 		)
-
 		{
 			credentialWrite.POST("", credentialHandler.Create)
 			credentialWrite.PUT("/:id", credentialHandler.Update)
 			credentialWrite.DELETE("/:id", credentialHandler.Delete)
 		}
 
-		// Audit log: read only.
 		auditRoutes := protected.Group("/audit")
 		auditRoutes.Use(
-			security.RequirePermission(
-				roleRepo,
-				"audit.read",
-			),
+			security.RequirePermission(roleRepo, "audit.read"),
 		)
-
 		{
 			auditRoutes.GET("/logs", auditHandler.List)
 		}
+
+		remoteExec := protected.Group("/remote")
+		remoteExec.Use(
+			security.RequirePermission(roleRepo, "remote.exec"),
+		)
+		{
+			remoteExec.POST("/:asset_id/exec", remoteHandler.Exec)
+		}
+
+		remoteTerminal := protected.Group("/remote")
+		remoteTerminal.Use(
+			security.RequirePermission(roleRepo, "remote.terminal"),
+		)
+		{
+			remoteTerminal.POST(
+				"/:asset_id/terminal/ticket",
+				remoteHandler.CreateTerminalTicket,
+			)
+		}
 	}
+
+	// WebSocket uses a short-lived one-time ticket instead of a long-lived JWT.
+	s.engine.GET("/ws/terminal", remoteHandler.WebSocketTerminal)
 }
 
 func (s *Server) healthHandler(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	if err := database.Ping(ctx, s.db); err != nil {
+	if err := database.Ping(c.Request.Context(), s.db); err != nil {
 		if s.logger != nil {
 			s.logger.Error(
 				"database health check failed",
@@ -355,10 +375,7 @@ func (s *Server) healthHandler(c *gin.Context) {
 			)
 		}
 
-		response.ServiceUnavailable(
-			c,
-			"database unavailable",
-		)
+		response.ServiceUnavailable(c, "database unavailable")
 		return
 	}
 
@@ -377,4 +394,11 @@ func (s *Server) versionHandler(c *gin.Context) {
 		"environment": s.config.App.Environment,
 		"go_version":  "1.23+",
 	})
+}
+
+func (s *Server) Close() {
+	if s.ticketCleanupStop != nil {
+		close(s.ticketCleanupStop)
+		s.ticketCleanupStop = nil
+	}
 }

@@ -84,6 +84,8 @@ func run() error {
 		return fmt.Errorf("initialize application services: %w", err)
 	}
 
+	defer server.Close()
+
 	httpServer := server.HTTPServer()
 
 	serverErrors := make(chan error, 1)
