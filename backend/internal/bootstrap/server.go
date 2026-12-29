@@ -14,6 +14,7 @@ import (
 	authmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/auth"
 	cdnmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/cdn"
 	credentialmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
+	hardeningmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/hardening"
 	panelmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/panels"
 	relaymodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/relays"
 	remotemodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/remote"
@@ -251,6 +252,38 @@ func NewServer(
 		rdpTicketCleanupStop: rdpTicketCleanupStop,
 	}
 
+	hardeningRepo := repository.NewHardeningRepository(db)
+
+	hardeningAssets := hardeningAssetAdapter{
+		assets: assetService,
+		repo:   assetRepo,
+	}
+	hardeningCredentials := hardeningCredentialAdapter{
+		credentials: credentialService,
+		repo:        credentialRepo,
+		encryptor:   encryptor,
+	}
+	hardeningRemote := hardeningRemoteAdapter{
+		assets:      hardeningAssets,
+		credentials: hardeningCredentials,
+		repo:        credentialRepo,
+	}
+	hardeningAudit := hardeningAuditAdapter{audit: auditRepo}
+	hardeningCommit := hardeningCommitter{
+		db:        db,
+		encryptor: encryptor,
+	}
+
+	hardeningService := hardeningmodule.NewService(
+		hardeningRepo,
+		hardeningAssets,
+		hardeningCredentials,
+		hardeningRemote,
+		hardeningAudit,
+		hardeningCommit,
+	)
+	hardeningHandler := hardeningmodule.NewHandler(hardeningService)
+
 	server.registerMiddleware(auditRepo)
 
 	server.registerRoutes(
@@ -264,6 +297,7 @@ func NewServer(
 		relaymodule.NewHandler(relayService),
 		panelmodule.NewHandler(panelService),
 		cdnmodule.NewHandler(cdnService),
+		hardeningHandler,
 		roleRepo,
 	)
 
@@ -374,6 +408,7 @@ func (s *Server) registerRoutes(
 	relayHandler *relaymodule.Handler,
 	panelHandler *panelmodule.Handler,
 	cdnHandler *cdnmodule.Handler,
+	hardeningHandler *hardeningmodule.Handler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -582,6 +617,13 @@ func (s *Server) registerRoutes(
 			cdnRead.GET("/:asset_id/certs", cdnHandler.Certificates)
 			cdnRead.GET("/:asset_id/protection", cdnHandler.GetProtection)
 		}
+
+		hardeningHandler.RegisterRoutes(
+			protected,
+			func(code string) gin.HandlerFunc {
+				return security.RequirePermission(roleRepo, code)
+			},
+		)
 
 		// CDN write.
 		cdnWrite := protected.Group("/cdn")

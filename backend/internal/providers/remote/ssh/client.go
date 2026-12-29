@@ -217,11 +217,19 @@ func (c *Client) Exec(
 	ctx context.Context,
 	command string,
 ) (*remote.CommandResult, error) {
+	return c.ExecInput(ctx, command, nil)
+}
+
+func (c *Client) ExecInput(
+	ctx context.Context,
+	command string,
+	stdin []byte,
+) (*remote.CommandResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("command cannot be empty")
 	}
 
-	if len(command) > 32768 {
+	if len(command) > 512*1024 {
 		return nil, errors.New("command exceeds maximum length")
 	}
 
@@ -245,6 +253,10 @@ func (c *Client) Exec(
 	stderr, err := session.StderrPipe()
 	if err != nil {
 		return nil, err
+	}
+
+	if len(stdin) > 0 {
+		session.Stdin = bytes.NewReader(stdin)
 	}
 
 	if err := session.Start(command); err != nil {
