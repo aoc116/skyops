@@ -13,7 +13,12 @@ import (
 	auditmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/audit"
 	authmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/auth"
 	credentialmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
+	panelmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/panels"
 	remotemodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/remote"
+
+	panelprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/panel"
+	btprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/panel/bt"
+	onepanelprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/panel/onepanel"
 
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/config"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/database"
@@ -126,6 +131,7 @@ func NewServer(
 		return nil, fmt.Errorf("initialize administrator: %w", err)
 	}
 
+	// SSH Provider Registry.
 	remoteRegistry := remote.NewRegistry()
 
 	if err := remoteRegistry.Register(
@@ -159,6 +165,30 @@ func NewServer(
 		},
 	)
 
+	// Panel Provider Registry.
+	panelRegistry := panelprovider.NewRegistry()
+
+	if err := panelRegistry.Register(
+		"bt",
+		btprovider.NewClient,
+	); err != nil {
+		return nil, fmt.Errorf("register BT provider: %w", err)
+	}
+
+	if err := panelRegistry.Register(
+		"1panel",
+		onepanelprovider.NewClient,
+	); err != nil {
+		return nil, fmt.Errorf("register 1Panel provider: %w", err)
+	}
+
+	panelService := panelmodule.NewService(
+		assetService,
+		credentialService,
+		panelRegistry,
+		auditRepo,
+	)
+
 	if cfg.App.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -189,6 +219,7 @@ func NewServer(
 		assetmodule.NewHandler(assetService),
 		remotemodule.NewHandler(remoteService),
 		remotemodule.NewSFTPHandler(sftpService),
+		panelmodule.NewHandler(panelService),
 		roleRepo,
 	)
 
@@ -196,6 +227,13 @@ func NewServer(
 		ticketCleanupStop,
 		10*time.Second,
 	)
+
+	if appLogger != nil {
+		appLogger.Info(
+			"panel providers registered",
+			"providers", []string{"bt", "1panel"},
+		)
+	}
 
 	return server, nil
 }
@@ -266,10 +304,7 @@ func (s *Server) registerMiddleware(
 	})
 
 	s.engine.Use(
-		security.AuditMiddleware(
-			auditRepo,
-			s.logger,
-		),
+		security.AuditMiddleware(auditRepo, s.logger),
 	)
 }
 
@@ -280,6 +315,7 @@ func (s *Server) registerRoutes(
 	assetHandler *assetmodule.Handler,
 	remoteHandler *remotemodule.Handler,
 	sftpHandler *remotemodule.SFTPHandler,
+	panelHandler *panelmodule.Handler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -301,6 +337,7 @@ func (s *Server) registerRoutes(
 		protected.GET("/auth/me", authHandler.Me)
 		protected.PUT("/auth/password", authHandler.ChangePassword)
 
+		// Assets.
 		assetRead := protected.Group("/assets")
 		assetRead.Use(
 			security.RequirePermission(roleRepo, "assets.read"),
@@ -335,6 +372,7 @@ func (s *Server) registerRoutes(
 			)
 		}
 
+		// Credentials.
 		credentialRead := protected.Group("/credentials")
 		credentialRead.Use(
 			security.RequirePermission(roleRepo, "credentials.use"),
@@ -354,6 +392,7 @@ func (s *Server) registerRoutes(
 			credentialWrite.DELETE("/:id", credentialHandler.Delete)
 		}
 
+		// Audit.
 		auditRoutes := protected.Group("/audit")
 		auditRoutes.Use(
 			security.RequirePermission(roleRepo, "audit.read"),
@@ -362,6 +401,7 @@ func (s *Server) registerRoutes(
 			auditRoutes.GET("/logs", auditHandler.List)
 		}
 
+		// Remote SSH.
 		remoteExec := protected.Group("/remote")
 		remoteExec.Use(
 			security.RequirePermission(roleRepo, "remote.exec"),
@@ -381,63 +421,68 @@ func (s *Server) registerRoutes(
 			)
 		}
 
+		// SFTP read operations.
 		remoteFileRead := protected.Group("/remote")
 		remoteFileRead.Use(
 			security.RequirePermission(roleRepo, "remote.files.read"),
 		)
 		{
-			remoteFileRead.GET(
-				"/:asset_id/files",
-				sftpHandler.List,
-			)
-
-			remoteFileRead.GET(
-				"/:asset_id/files/download",
-				sftpHandler.Download,
-			)
-
-			remoteFileRead.GET(
-				"/:asset_id/files/content",
-				sftpHandler.ReadText,
-			)
+			remoteFileRead.GET("/:asset_id/files", sftpHandler.List)
+			remoteFileRead.GET("/:asset_id/files/download", sftpHandler.Download)
+			remoteFileRead.GET("/:asset_id/files/content", sftpHandler.ReadText)
 		}
 
+		// SFTP write operations.
 		remoteFileWrite := protected.Group("/remote")
 		remoteFileWrite.Use(
 			security.RequirePermission(roleRepo, "remote.files.write"),
 		)
 		{
-			remoteFileWrite.POST(
-				"/:asset_id/files/upload",
-				sftpHandler.Upload,
+			remoteFileWrite.POST("/:asset_id/files/upload", sftpHandler.Upload)
+			remoteFileWrite.PUT("/:asset_id/files/content", sftpHandler.WriteText)
+			remoteFileWrite.POST("/:asset_id/files/mkdir", sftpHandler.Mkdir)
+			remoteFileWrite.POST("/:asset_id/files/rename", sftpHandler.Rename)
+			remoteFileWrite.DELETE("/:asset_id/files", sftpHandler.Delete)
+		}
+
+		// Third-party panel read operations.
+		panelRead := protected.Group("/panels")
+		panelRead.Use(
+			security.RequirePermission(roleRepo, "panels.read"),
+		)
+		{
+			panelRead.GET("/:asset_id/info", panelHandler.Info)
+			panelRead.GET("/:asset_id/health", panelHandler.Health)
+			panelRead.GET("/:asset_id/sites", panelHandler.ListSites)
+			panelRead.GET("/:asset_id/certs", panelHandler.ListCerts)
+			panelRead.GET("/:asset_id/services", panelHandler.ListServices)
+			panelRead.GET("/:asset_id/containers", panelHandler.ListContainers)
+			panelRead.GET("/:asset_id/capabilities", panelHandler.Capabilities)
+		}
+
+		// Third-party panel write operations.
+		panelWrite := protected.Group("/panels")
+		panelWrite.Use(
+			security.RequirePermission(roleRepo, "panels.write"),
+		)
+		{
+			panelWrite.POST("/:asset_id/sites", panelHandler.CreateSite)
+			panelWrite.DELETE("/:asset_id/sites/:site_id", panelHandler.DeleteSite)
+
+			panelWrite.POST(
+				"/:asset_id/services/:name/restart",
+				panelHandler.RestartService,
 			)
 
-			remoteFileWrite.PUT(
-				"/:asset_id/files/content",
-				sftpHandler.WriteText,
-			)
-
-			remoteFileWrite.POST(
-				"/:asset_id/files/mkdir",
-				sftpHandler.Mkdir,
-			)
-
-			remoteFileWrite.POST(
-				"/:asset_id/files/rename",
-				sftpHandler.Rename,
-			)
-
-			remoteFileWrite.DELETE(
-				"/:asset_id/files",
-				sftpHandler.Delete,
+			panelWrite.POST(
+				"/:asset_id/containers/:container_id/:action",
+				panelHandler.ContainerAction,
 			)
 		}
 	}
 
-	s.engine.GET(
-		"/ws/terminal",
-		remoteHandler.WebSocketTerminal,
-	)
+	// WebSocket terminal uses one-time tickets.
+	s.engine.GET("/ws/terminal", remoteHandler.WebSocketTerminal)
 }
 
 func (s *Server) healthHandler(c *gin.Context) {
@@ -453,10 +498,7 @@ func (s *Server) healthHandler(c *gin.Context) {
 			)
 		}
 
-		response.ServiceUnavailable(
-			c,
-			"database unavailable",
-		)
+		response.ServiceUnavailable(c, "database unavailable")
 		return
 	}
 

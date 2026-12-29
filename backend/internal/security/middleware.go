@@ -170,11 +170,11 @@ func AuditMiddleware(
 
 		c.Next()
 
+		requestPath := c.Request.URL.Path
+
 		if c.Writer.Status() < 400 &&
-			strings.HasPrefix(
-				c.Request.URL.Path,
-				"/api/v1/remote/",
-			) {
+			(strings.HasPrefix(requestPath, "/api/v1/remote/") ||
+				strings.HasPrefix(requestPath, "/api/v1/panels/")) {
 			return
 		}
 

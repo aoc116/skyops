@@ -45,6 +45,10 @@ func InternalError(c *gin.Context, message string) {
 	write(c, http.StatusInternalServerError, 500, message, nil)
 }
 
+func BadGateway(c *gin.Context, message string) {
+	write(c, http.StatusBadGateway, 502, message, nil)
+}
+
 func ServiceUnavailable(c *gin.Context, message string) {
 	write(c, http.StatusServiceUnavailable, 503, message, nil)
 }
