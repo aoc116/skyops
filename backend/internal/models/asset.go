@@ -79,6 +79,8 @@ type Asset struct {
 	LastHealthCheckAt *time.Time        `json:"last_health_check_at,omitempty"`
 	LastMetrics       json.RawMessage   `gorm:"type:jsonb" json:"last_metrics,omitempty"`
 	LastMetricsAt     *time.Time        `gorm:"column:last_metrics_at" json:"last_metrics_at,omitempty"`
+	GroupID           *int64            `gorm:"column:group_id;index" json:"group_id"`
+	GroupName         string            `gorm:"->;column:group_name" json:"group_name,omitempty"`
 	CreatedBy         *int64            `json:"created_by,omitempty"`
 	UpdatedBy         *int64            `json:"updated_by,omitempty"`
 	CreatedAt         time.Time         `json:"created_at"`

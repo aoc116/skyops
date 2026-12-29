@@ -28,6 +28,114 @@
       </div>
     </div>
 
+    <div class="asset-management-layout">
+      <aside class="asset-group-sidebar">
+        <div class="group-sidebar-header">
+          <strong>资产分组</strong>
+
+          <el-button
+            v-if="auth.hasPermission('assets.write')"
+            text
+            type="primary"
+            :icon="Plus"
+            @click="openCreateGroup"
+          >
+            新建
+          </el-button>
+        </div>
+
+        <button
+          class="group-nav-item"
+          :class="{ active: selectedGroupID === undefined }"
+          @click="selectAssetGroup(undefined)"
+        >
+          <span class="group-nav-icon">
+            <el-icon><Files /></el-icon>
+            全部资产
+          </span>
+
+          <span class="group-count">
+            {{ groupTotalCount }}
+          </span>
+        </button>
+
+        <button
+          class="group-nav-item"
+          :class="{ active: selectedGroupID === 'ungrouped' }"
+          @click="selectAssetGroup('ungrouped')"
+        >
+          <span class="group-nav-icon">
+            <el-icon><FolderOpened /></el-icon>
+            未分组
+          </span>
+
+          <span class="group-count">
+            {{ groupUngroupedCount }}
+          </span>
+        </button>
+
+        <el-divider />
+
+        <div class="custom-group-heading">
+          <span>自定义分组</span>
+          <span>{{ groupList.length }}</span>
+        </div>
+
+        <div class="custom-group-list">
+          <div
+            v-for="group in groupList"
+            :key="group.id"
+            class="custom-group-item"
+            :class="{ active: selectedGroupID === group.id }"
+          >
+            <button
+              class="group-select-button"
+              @click="selectAssetGroup(group.id)"
+            >
+              <span
+                class="group-color-dot"
+                :style="{ backgroundColor: group.color }"
+              />
+
+              <span class="group-name">
+                {{ group.name }}
+              </span>
+
+              <span class="group-count">
+                {{ group.asset_count }}
+              </span>
+            </button>
+
+            <el-dropdown
+              v-if="auth.hasPermission('assets.write')"
+              trigger="click"
+              @command="command => handleGroupCommand(String(command), group)"
+            >
+              <el-button
+                text
+                size="small"
+                class="group-more-button"
+              >
+                <el-icon><MoreFilled /></el-icon>
+              </el-button>
+
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="edit">
+                    编辑分组
+                  </el-dropdown-item>
+
+                  <el-dropdown-item command="delete" divided>
+                    删除分组
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </div>
+      </aside>
+
+      <div class="asset-list-content">
     <el-card shadow="never" class="filter-card">
       <div class="toolbar">
         <el-input
@@ -76,6 +184,35 @@
     </el-card>
 
     <el-card shadow="never" class="table-card">
+      <div
+        v-if="selectedAssetIDs.length > 0"
+        class="batch-group-toolbar"
+      >
+        <div>
+          已选择
+          <strong>{{ selectedAssetIDs.length }}</strong>
+          台资产
+        </div>
+
+        <div class="batch-group-actions">
+          <el-button
+            v-if="auth.hasPermission('assets.write')"
+            type="primary"
+            :icon="FolderOpened"
+            @click="openBatchGroup"
+          >
+            批量调整分组
+          </el-button>
+
+          <el-button
+            text
+            @click="selectedAssetIDs = []"
+          >
+            取消选择
+          </el-button>
+        </div>
+      </div>
+
       <div class="table-heading">
         <div>
           <strong>资产列表</strong>
@@ -89,7 +226,14 @@
         row-key="id"
         stripe
         empty-text="暂无资产，请先添加服务器或管理面板"
+        @selection-change="handleAssetSelection"
       >
+        <el-table-column
+          type="selection"
+          width="48"
+          reserve-selection
+        />
+
         <el-table-column label="资产信息" min-width="210">
           <template #default="{ row }">
             <div class="asset-info">
@@ -110,6 +254,30 @@
             <el-tag effect="plain" size="small">
               {{ typeName(row.type) }}
             </el-tag>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="所属分组" width="125">
+          <template #default="{ row }">
+            <el-tag
+              v-if="row.group_id"
+              size="small"
+              effect="plain"
+              :color="getGroupColor(row.group_id)"
+              :style="{
+                color: '#fff',
+                borderColor: getGroupColor(row.group_id)
+              }"
+            >
+              {{ row.group_name || getGroupName(row.group_id) }}
+            </el-tag>
+
+            <span
+              v-else
+              class="ungrouped-label"
+            >
+              未分组
+            </span>
           </template>
         </el-table-column>
 
@@ -364,6 +532,8 @@
         />
       </div>
     </el-card>
+      </div>
+    </div>
 
     <el-dialog
       v-model="assetDialog"
@@ -437,6 +607,28 @@
             </el-form-item>
           </el-col>
         </el-row>
+
+        <el-form-item label="所属分组">
+          <el-select
+            v-model="assetForm.group_id"
+            clearable
+            class="w-full"
+            placeholder="未分组"
+          >
+            <el-option
+              v-for="group in groupList"
+              :key="group.id"
+              :label="group.name"
+              :value="group.id"
+            >
+              <span
+                class="group-color-dot"
+                :style="{ backgroundColor: group.color }"
+              />
+              {{ group.name }}
+            </el-option>
+          </el-select>
+        </el-form-item>
 
         <el-form-item label="标签">
           <el-select
@@ -637,6 +829,132 @@
 
       <el-empty v-else description="当前没有可展示的 Linux 系统指标" />
     </el-dialog>
+
+    <el-dialog
+      v-model="groupDialogVisible"
+      :title="groupEditing ? '编辑资产分组' : '新建资产分组'"
+      width="500px"
+      append-to-body
+    >
+      <el-form
+        :model="groupForm"
+        label-width="90px"
+      >
+        <el-form-item label="分组名称" required>
+          <el-input
+            v-model="groupForm.name"
+            maxlength="100"
+            show-word-limit
+            placeholder="例如：生产环境"
+          />
+        </el-form-item>
+
+        <el-form-item label="分组说明">
+          <el-input
+            v-model="groupForm.description"
+            type="textarea"
+            :rows="3"
+            placeholder="填写分组用途"
+          />
+        </el-form-item>
+
+        <el-form-item label="分组颜色">
+          <div class="group-color-selector">
+            <button
+              v-for="color in groupColors"
+              :key="color"
+              type="button"
+              class="group-color-option"
+              :class="{ selected: groupForm.color === color }"
+              :style="{ backgroundColor: color }"
+              @click="groupForm.color = color"
+            />
+
+            <el-color-picker
+              v-model="groupForm.color"
+              color-format="hex"
+            />
+          </div>
+        </el-form-item>
+
+        <el-form-item label="排序">
+          <el-input-number
+            v-model="groupForm.sort_order"
+            :min="0"
+            :max="99999"
+          />
+        </el-form-item>
+      </el-form>
+
+      <template #footer>
+        <el-button @click="groupDialogVisible = false">
+          取消
+        </el-button>
+
+        <el-button
+          type="primary"
+          :loading="groupSaving"
+          @click="saveGroup"
+        >
+          保存分组
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="batchGroupDialogVisible"
+      title="批量调整资产分组"
+      width="480px"
+      append-to-body
+    >
+      <div class="batch-group-description">
+        已选择
+        <strong>{{ selectedAssetIDs.length }}</strong>
+        台资产。
+      </div>
+
+      <el-form label-width="90px">
+        <el-form-item label="目标分组">
+          <el-select
+            v-model="targetGroupID"
+            class="w-full"
+            placeholder="请选择目标分组"
+          >
+            <el-option
+              label="未分组"
+              :value="0"
+            />
+
+            <el-option
+              v-for="group in groupList"
+              :key="group.id"
+              :label="group.name"
+              :value="group.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        type="info"
+        :closable="false"
+        title="批量移动不会修改资产连接配置、凭证、标签或安全加固状态。"
+      />
+
+      <template #footer>
+        <el-button @click="batchGroupDialogVisible = false">
+          取消
+        </el-button>
+
+        <el-button
+          type="primary"
+          :loading="groupSaving"
+          @click="submitBatchGroup"
+        >
+          确认调整
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -654,7 +972,10 @@ import {
   Promotion,
   ArrowDown,
   Lock,
-  Setting
+  Setting,
+  Files,
+  FolderOpened,
+  MoreFilled
 } from '@element-plus/icons-vue'
 
 import HardeningDialog from '../components/HardeningDialog.vue'
@@ -671,6 +992,13 @@ import {
   type AssetInput,
   type CredentialMetadata
 } from '../api/modules'
+
+import {
+  assetGroupsAPI,
+  type AssetGroup,
+  type AssetGroupListResponse,
+  type AssetGroupRequest
+} from '../api/assetGroups'
 
 import { useAuthStore } from '../stores/auth'
 import { getErrorMessage } from '../api/http'
@@ -741,6 +1069,33 @@ const filters = reactive({
   status: undefined as number | undefined
 })
 
+const groupList = ref<AssetGroup[]>([])
+const groupTotalCount = ref(0)
+const groupUngroupedCount = ref(0)
+const selectedGroupID = ref<number | 'ungrouped' | undefined>()
+const selectedAssetIDs = ref<number[]>([])
+const groupDialogVisible = ref(false)
+const batchGroupDialogVisible = ref(false)
+const groupEditing = ref(false)
+const editingGroupID = ref(0)
+const groupSaving = ref(false)
+const targetGroupID = ref(0)
+const groupForm = reactive<AssetGroupRequest>({
+  name: '',
+  description: '',
+  color: '#3478f6',
+  sort_order: 0
+})
+const groupColors = [
+  '#3478f6',
+  '#20a879',
+  '#a477e8',
+  '#e39b38',
+  '#e35d6a',
+  '#16a6a6',
+  '#667085'
+]
+
 const assetDialog = ref(false)
 const credentialDialog = ref(false)
 const editing = ref(false)
@@ -759,7 +1114,8 @@ const assetForm = reactive<AssetInput>({
   description: '',
   metadata: {},
   tags: [],
-  status: 1
+  status: 1,
+  group_id: null
 })
 
 const metadataText = ref('{}')
@@ -841,7 +1197,8 @@ async function loadAssets(): Promise<void> {
       page_size: pageSize.value,
       keyword: filters.keyword || undefined,
       type: filters.type || undefined,
-      status: filters.status
+      status: filters.status,
+      group_id: selectedGroupID.value
     })
 
     items.value = Array.isArray(result.items) ? result.items : []
@@ -973,7 +1330,8 @@ function resetForm(): void {
     description: '',
     metadata: {},
     tags: [],
-    status: 1
+    status: 1,
+    group_id: null
   })
 
   metadataText.value = '{}'
@@ -999,7 +1357,8 @@ function openEdit(row: Asset): void {
     description: row.description || '',
     metadata: row.metadata || {},
     tags: [...(row.tags || [])],
-    status: row.status
+    status: row.status,
+    group_id: row.group_id ?? null
   })
 
   metadataText.value = JSON.stringify(row.metadata || {}, null, 2)
@@ -1042,7 +1401,8 @@ async function saveAsset(): Promise<void> {
     code: assetForm.code.trim(),
     host: assetForm.host.trim(),
     metadata,
-    status: assetEnabled.value ? 1 : 0
+    status: assetEnabled.value ? 1 : 0,
+    group_id: assetForm.group_id ?? null
   }
 
   saving.value = true
@@ -1057,7 +1417,7 @@ async function saveAsset(): Promise<void> {
     }
 
     assetDialog.value = false
-    await loadAssets()
+    await Promise.all([loadAssets(), loadGroups()])
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -1173,7 +1533,7 @@ async function deleteAsset(row: Asset): Promise<void> {
     await assetsAPI.delete(row.id)
     ElMessage.success('资产已删除')
 
-    await loadAssets()
+    await Promise.all([loadAssets(), loadGroups()])
   } catch {
     return
   }
@@ -1189,8 +1549,167 @@ function handleAction(command: string, row: Asset): void {
   }
 }
 
-onMounted(() => {
+async function loadGroups(): Promise<void> {
+  try {
+    const result: AssetGroupListResponse = await assetGroupsAPI.list()
+    groupList.value = result.groups || []
+    groupTotalCount.value = result.total_count || 0
+    groupUngroupedCount.value = result.ungrouped_count || 0
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+function selectAssetGroup(groupID: number | 'ungrouped' | undefined): void {
+  selectedGroupID.value = groupID
+  page.value = 1
+  selectedAssetIDs.value = []
   void loadAssets()
+}
+
+function handleAssetSelection(rows: Asset[]): void {
+  selectedAssetIDs.value = rows.map(row => row.id)
+}
+
+function getGroupColor(groupID: number): string {
+  return groupList.value.find(group => group.id === groupID)?.color || '#98a2b3'
+}
+
+function getGroupName(groupID: number): string {
+  return groupList.value.find(group => group.id === groupID)?.name || '未知分组'
+}
+
+function resetGroupForm(): void {
+  Object.assign(groupForm, {
+    name: '',
+    description: '',
+    color: '#3478f6',
+    sort_order: groupList.value.length
+  })
+}
+
+function openCreateGroup(): void {
+  groupEditing.value = false
+  editingGroupID.value = 0
+  resetGroupForm()
+  groupDialogVisible.value = true
+}
+
+function openEditGroup(group: AssetGroup): void {
+  groupEditing.value = true
+  editingGroupID.value = group.id
+  Object.assign(groupForm, {
+    name: group.name,
+    description: group.description,
+    color: group.color,
+    sort_order: group.sort_order
+  })
+  groupDialogVisible.value = true
+}
+
+async function saveGroup(): Promise<void> {
+  const name = groupForm.name.trim()
+  if (!name) {
+    ElMessage.warning('请输入分组名称')
+    return
+  }
+  if ([...name].length > 100) {
+    ElMessage.warning('分组名称不能超过 100 个字符')
+    return
+  }
+
+  groupSaving.value = true
+  try {
+    const payload: AssetGroupRequest = { ...groupForm, name }
+    if (groupEditing.value) {
+      await assetGroupsAPI.update(editingGroupID.value, payload)
+    } else {
+      await assetGroupsAPI.create(payload)
+    }
+    ElMessage.success('分组保存成功')
+    groupDialogVisible.value = false
+    await Promise.all([loadGroups(), loadAssets()])
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    groupSaving.value = false
+  }
+}
+
+async function deleteGroup(group: AssetGroup): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除「${group.name}」吗？该分组内的 ${group.asset_count} 台资产不会被删除，只会自动移入未分组。`,
+      '删除资产分组',
+      {
+        type: 'warning',
+        confirmButtonText: '确认删除分组',
+        cancelButtonText: '取消'
+      }
+    )
+
+    await assetGroupsAPI.delete(group.id)
+
+    if (selectedGroupID.value === group.id) {
+      selectedGroupID.value = 'ungrouped'
+    }
+
+    ElMessage.success(`分组已删除，${group.asset_count} 台资产已移入未分组`)
+    selectedAssetIDs.value = []
+    await Promise.all([loadGroups(), loadAssets()])
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(getErrorMessage(error))
+    }
+  }
+}
+
+function handleGroupCommand(command: string, group: AssetGroup): void {
+  if (command === 'edit') {
+    openEditGroup(group)
+  }
+  if (command === 'delete') {
+    void deleteGroup(group)
+  }
+}
+
+function openBatchGroup(): void {
+  if (selectedAssetIDs.value.length === 0) {
+    ElMessage.warning('请先选择资产')
+    return
+  }
+  targetGroupID.value = 0
+  batchGroupDialogVisible.value = true
+}
+
+async function submitBatchGroup(): Promise<void> {
+  if (selectedAssetIDs.value.length === 0) {
+    ElMessage.warning('请选择需要调整的资产')
+    return
+  }
+
+  groupSaving.value = true
+  try {
+    const result = await assetGroupsAPI.batchMove({
+      asset_ids: [...selectedAssetIDs.value],
+      group_id: targetGroupID.value > 0 ? targetGroupID.value : null
+    })
+    ElMessage.success(`成功调整 ${result.updated_count} 台资产的分组`)
+    batchGroupDialogVisible.value = false
+    selectedAssetIDs.value = []
+    await Promise.all([loadGroups(), loadAssets()])
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    groupSaving.value = false
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([
+    loadGroups(),
+    loadAssets()
+  ])
 })
 </script>
 
@@ -1431,6 +1950,232 @@ onMounted(() => {
   background: #f0f5ff;
   color: #5374b8;
   font-size: 12px;
+}
+
+.asset-management-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.asset-group-sidebar {
+  position: sticky;
+  top: 15px;
+  min-width: 0;
+  padding: 15px 11px;
+  border: 1px solid #e8edf4;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.group-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 13px;
+  padding: 0 5px;
+}
+
+.group-sidebar-header strong {
+  color: #344054;
+  font-size: 12px;
+}
+
+.group-nav-item {
+  display: flex;
+  width: 100%;
+  height: 39px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #596579;
+  cursor: pointer;
+  text-align: left;
+  font-size: 11px;
+  transition: background 0.15s ease;
+}
+
+.group-nav-item:hover,
+.group-nav-item.active {
+  background: #edf3ff;
+  color: #3973e8;
+}
+
+.group-nav-icon {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.group-count {
+  color: #9aa4b3;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.custom-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 10px;
+  color: #9aa4b3;
+  font-size: 10px;
+}
+
+.custom-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.custom-group-item {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+}
+
+.custom-group-item.active {
+  background: #edf3ff;
+}
+
+.group-select-button {
+  display: flex;
+  min-width: 0;
+  height: 36px;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: #596579;
+  cursor: pointer;
+  text-align: left;
+}
+
+.group-color-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+.group-name {
+  overflow: hidden;
+  flex: 1;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-more-button {
+  flex-shrink: 0;
+  color: #9aa4b3;
+}
+
+.group-more-button:hover {
+  color: #3973e8;
+}
+
+.asset-list-content {
+  min-width: 0;
+}
+
+.batch-group-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border: 1px solid #dce7ff;
+  border-radius: 8px;
+  background: #f5f8ff;
+  color: #65738b;
+  font-size: 11px;
+}
+
+.batch-group-toolbar strong {
+  color: #3973e8;
+  font-size: 16px;
+}
+
+.batch-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ungrouped-label {
+  color: #a0a9b6;
+  font-size: 10px;
+}
+
+.group-color-selector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.group-color-option {
+  width: 23px;
+  height: 23px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.group-color-option.selected {
+  outline: 2px solid #344054;
+  outline-offset: 3px;
+}
+
+.batch-group-description {
+  margin-bottom: 18px;
+  color: #758197;
+  font-size: 12px;
+}
+
+.batch-group-description strong {
+  color: #3973e8;
+  font-size: 18px;
+}
+
+@media (max-width: 900px) {
+  .asset-management-layout {
+    grid-template-columns: 175px minmax(0, 1fr);
+    gap: 9px;
+  }
+}
+
+@media (max-width: 680px) {
+  .asset-management-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .asset-group-sidebar {
+    position: static;
+  }
+
+  .custom-group-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .batch-group-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .batch-group-actions {
+    width: 100%;
+  }
 }
 
 @media (max-width: 768px) {

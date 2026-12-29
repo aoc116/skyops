@@ -61,6 +61,8 @@ export interface Asset {
   last_metrics?: import('./assets').AssetLinuxMetrics | null
   last_metrics_at?: string | null
   metrics_error?: string
+  group_id?: number | null
+  group_name?: string
   created_at?: string
   updated_at?: string
 }
@@ -75,6 +77,7 @@ export interface AssetQuery {
   keyword?: string
   provider?: string
   status?: number
+  group_id?: number | 'ungrouped'
 }
 
 export interface AssetInput {
@@ -88,6 +91,7 @@ export interface AssetInput {
   metadata?: Record<string, unknown>
   tags?: string[]
   status?: number
+  group_id?: number | null
 }
 
 export interface AssetTestResult {

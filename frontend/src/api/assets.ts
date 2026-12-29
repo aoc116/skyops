@@ -117,3 +117,38 @@ export function formatBandwidth(value: number): string {
   if (value >= 1000) return `${(value / 1000).toFixed(2)} Gbps`
   return `${value.toFixed(2)} Mbps`
 }
+
+export interface AssetGroupFields {
+  group_id: number | null
+  group_name?: string
+}
+
+export interface AssetGroupFilter {
+  group_id?: number | 'ungrouped'
+}
+
+export interface AssetGroupUpdate {
+  group_id?: number | null
+}
+
+export function appendAssetGroupFilter(
+  params: URLSearchParams,
+  groupID?: number | 'ungrouped'
+): URLSearchParams {
+  if (groupID === undefined) {
+    return params
+  }
+
+  if (groupID === 'ungrouped') {
+    params.set('group_id', 'ungrouped')
+    return params
+  }
+
+  if (!Number.isSafeInteger(groupID) || groupID <= 0) {
+    throw new Error('资产分组 ID 不正确')
+  }
+
+  params.set('group_id', String(groupID))
+
+  return params
+}

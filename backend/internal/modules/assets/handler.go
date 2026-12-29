@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/repository"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/security"
 	"github.com/aoc116/xiagaoxiagmu/backend/pkg/response"
 	"github.com/gin-gonic/gin"
@@ -58,10 +59,15 @@ func (h *Handler) List(c *gin.Context) {
 			Keyword:  c.Query("keyword"),
 			Provider: c.Query("provider"),
 			Status:   status,
+			GroupID:  c.Query("group_id"),
 		},
 	)
 
 	if err != nil {
+		if errors.Is(err, repository.ErrAssetGroupInvalid) {
+			response.BadRequest(c, "invalid group_id")
+			return
+		}
 		response.InternalError(c, "list assets failed")
 		return
 	}

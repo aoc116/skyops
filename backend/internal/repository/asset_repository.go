@@ -19,6 +19,7 @@ type AssetFilter struct {
 	Keyword  string
 	Status   *int16
 	Provider string
+	GroupID  string
 }
 
 type AssetRepository struct {
@@ -49,7 +50,9 @@ func (r *AssetRepository) GetByID(
 	var asset models.Asset
 
 	err := r.db.WithContext(ctx).
-		First(&asset, "id = ?", id).Error
+		Select("assets.*, asset_groups.name AS group_name").
+		Joins("LEFT JOIN asset_groups ON asset_groups.id = assets.group_id").
+		First(&asset, "assets.id = ?", id).Error
 
 	if err != nil {
 		return nil, err
@@ -122,29 +125,30 @@ func (r *AssetRepository) List(
 	var total int64
 
 	query := r.db.WithContext(ctx).
-		Model(&models.Asset{})
+		Model(&models.Asset{}).
+		Joins("LEFT JOIN asset_groups ON asset_groups.id = assets.group_id")
 
 	if filter.Type != "" {
-		query = query.Where("type = ?", filter.Type)
+		query = query.Where("assets.type = ?", filter.Type)
 	}
 
 	if filter.Group != "" {
 		query = query.Where(
-			"metadata ->> 'group' = ?",
+			"assets.metadata ->> 'group' = ?",
 			filter.Group,
 		)
 	}
 
 	if filter.Env != "" {
 		query = query.Where(
-			"metadata ->> 'env' = ?",
+			"assets.metadata ->> 'env' = ?",
 			filter.Env,
 		)
 	}
 
 	if filter.Tag != "" {
 		query = query.Where(
-			"tags @> jsonb_build_array(?)",
+			"assets.tags @> jsonb_build_array(?)",
 			filter.Tag,
 		)
 	}
@@ -153,7 +157,7 @@ func (r *AssetRepository) List(
 		keyword := "%" + escapeLike(filter.Keyword) + "%"
 
 		query = query.Where(
-			"(name ILIKE ? ESCAPE '\\' OR code ILIKE ? ESCAPE '\\' OR host ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')",
+			"(assets.name ILIKE ? ESCAPE '\\' OR assets.code ILIKE ? ESCAPE '\\' OR assets.host ILIKE ? ESCAPE '\\' OR assets.description ILIKE ? ESCAPE '\\')",
 			keyword,
 			keyword,
 			keyword,
@@ -162,19 +166,25 @@ func (r *AssetRepository) List(
 	}
 
 	if filter.Status != nil {
-		query = query.Where("status = ?", *filter.Status)
+		query = query.Where("assets.status = ?", *filter.Status)
 	}
 
 	if filter.Provider != "" {
-		query = query.Where("provider = ?", filter.Provider)
+		query = query.Where("assets.provider = ?", filter.Provider)
+	}
+
+	query, err := ApplyAssetGroupFilter(query, filter.GroupID)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	err := query.
-		Order("id DESC").
+	err = query.
+		Select("assets.*, asset_groups.name AS group_name").
+		Order("assets.id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&items).Error

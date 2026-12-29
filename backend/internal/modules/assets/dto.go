@@ -19,6 +19,7 @@ type CreateRequest struct {
 	Tags         []string         `json:"tags"`
 	Status       *int16           `json:"status"`
 	CredentialID *int64           `json:"credential_id"`
+	GroupID      *int64           `json:"group_id"`
 }
 
 type UpdateRequest struct {
@@ -33,6 +34,7 @@ type UpdateRequest struct {
 	Tags         []string         `json:"tags"`
 	Status       *int16           `json:"status"`
 	CredentialID *int64           `json:"credential_id"`
+	GroupID      json.RawMessage  `json:"group_id"`
 }
 
 type QueryRequest struct {
@@ -45,6 +47,7 @@ type QueryRequest struct {
 	Keyword  string
 	Provider string
 	Status   *int16
+	GroupID  string
 }
 
 type AssetResponse struct {
@@ -65,6 +68,8 @@ type AssetResponse struct {
 	LastHealthCheckAt    *time.Time               `json:"last_health_check_at,omitempty"`
 	LastMetrics          json.RawMessage          `json:"last_metrics,omitempty"`
 	LastMetricsAt        *time.Time               `json:"last_metrics_at,omitempty"`
+	GroupID              *int64                   `json:"group_id"`
+	GroupName            string                   `json:"group_name,omitempty"`
 	CreatedBy            *int64                   `json:"created_by,omitempty"`
 	UpdatedBy            *int64                   `json:"updated_by,omitempty"`
 	CreatedAt            time.Time                `json:"created_at"`

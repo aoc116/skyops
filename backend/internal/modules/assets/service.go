@@ -36,6 +36,11 @@ type Service struct {
 	metricsStore interface {
 		ClearLinuxMetrics(ctx context.Context, assetID int64) error
 	}
+	groups *repository.AssetGroupRepository
+}
+
+func (s *Service) SetAssetGroups(groups *repository.AssetGroupRepository) {
+	s.groups = groups
 }
 
 func (s *Service) SetLinuxMetricsCoordinator(coordinator *LinuxMetricsCoordinator) {
@@ -110,8 +115,15 @@ func (s *Service) Create(
 		status = models.AssetStatus(*request.Status)
 	}
 
+	if request.GroupID != nil {
+		if err := s.requireAssetGroup(ctx, *request.GroupID); err != nil {
+			return nil, err
+		}
+	}
+
 	asset := &models.Asset{
 		Name:             strings.TrimSpace(request.Name),
+		GroupID:          request.GroupID,
 		Code:             strings.TrimSpace(request.Code),
 		Type:             request.Type,
 		Host:             strings.TrimSpace(request.Host),
@@ -201,23 +213,41 @@ func (s *Service) Update(
 
 	wasLinux := asset.IsLinuxSSHAsset()
 
+	groupPresent, groupID, err := parseAssetGroupID(request.GroupID, len(request.GroupID) > 0)
+	if err != nil {
+		return nil, err
+	}
+	if groupPresent && groupID != nil {
+		if err := s.requireAssetGroup(ctx, *groupID); err != nil {
+			return nil, err
+		}
+	}
+	if groupPresent {
+		updated.GroupID = groupID
+	}
+
 	err = s.assets.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{
+			"name":        updated.Name,
+			"code":        updated.Code,
+			"type":        updated.Type,
+			"host":        updated.Host,
+			"port":        updated.Port,
+			"description": updated.Description,
+			"provider":    updated.Provider,
+			"metadata":    updated.Metadata,
+			"tags":        updated.Tags,
+			"status":      updated.Status,
+			"updated_by":  userID,
+			"updated_at":  time.Now().UTC(),
+		}
+		if groupPresent {
+			updates["group_id"] = groupID
+		}
+
 		if err := tx.Model(&models.Asset{}).
 			Where("id = ?", id).
-			Updates(map[string]any{
-				"name":        updated.Name,
-				"code":        updated.Code,
-				"type":        updated.Type,
-				"host":        updated.Host,
-				"port":        updated.Port,
-				"description": updated.Description,
-				"provider":    updated.Provider,
-				"metadata":    updated.Metadata,
-				"tags":        updated.Tags,
-				"status":      updated.Status,
-				"updated_by":  userID,
-				"updated_at":  time.Now().UTC(),
-			}).Error; err != nil {
+			Updates(updates).Error; err != nil {
 			return err
 		}
 
@@ -305,6 +335,7 @@ func (s *Service) List(
 		Keyword:  query.Keyword,
 		Provider: query.Provider,
 		Status:   query.Status,
+		GroupID:  query.GroupID,
 	}
 
 	items, total, err := s.assets.List(
@@ -746,6 +777,17 @@ func normalizePagination(
 	return page, pageSize
 }
 
+func (s *Service) requireAssetGroup(ctx context.Context, groupID int64) error {
+	if groupID <= 0 {
+		return ErrAssetGroupInvalid
+	}
+	if s.groups == nil {
+		return errors.New("asset group repository unavailable")
+	}
+	_, err := s.groups.GetByID(ctx, groupID)
+	return err
+}
+
 func linuxMetricsForResponse(asset *models.Asset) json.RawMessage {
 	if asset == nil || !asset.IsLinuxSSHAsset() || len(asset.LastMetrics) == 0 {
 		return nil
@@ -786,6 +828,8 @@ func toAssetResponse(
 		LastHealthCheckAt:    asset.LastHealthCheckAt,
 		LastMetrics:          linuxMetricsForResponse(asset),
 		LastMetricsAt:        linuxMetricsAtForResponse(asset),
+		GroupID:              asset.GroupID,
+		GroupName:            asset.GroupName,
 		CreatedBy:            asset.CreatedBy,
 		UpdatedBy:            asset.UpdatedBy,
 		CreatedAt:            asset.CreatedAt,

@@ -120,6 +120,15 @@ func NewServer(
 		roleRepo,
 	)
 
+	assetGroupRepo := repository.NewAssetGroupRepository(db)
+	assetService.SetAssetGroups(assetGroupRepo)
+	assetGroupAuditAdapter := newAssetGroupAuditAdapter()
+	assetGroupService := assetmodule.NewAssetGroupService(
+		assetGroupRepo,
+		assetGroupAuditAdapter,
+	)
+	assetGroupHandler := assetmodule.NewAssetGroupHandler(assetGroupService)
+
 	bootstrapContext, bootstrapCancel := context.WithTimeout(
 		context.Background(),
 		30*time.Second,
@@ -312,6 +321,7 @@ func NewServer(
 		panelmodule.NewHandler(panelService),
 		cdnmodule.NewHandler(cdnService),
 		hardeningHandler,
+		assetGroupHandler,
 		roleRepo,
 	)
 
@@ -423,6 +433,7 @@ func (s *Server) registerRoutes(
 	panelHandler *panelmodule.Handler,
 	cdnHandler *cdnmodule.Handler,
 	hardeningHandler *hardeningmodule.Handler,
+	assetGroupHandler *assetmodule.AssetGroupHandler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -468,6 +479,13 @@ func (s *Server) registerRoutes(
 			assetWrite.DELETE("/:id", assetHandler.Delete)
 			assetWrite.PUT("/:id/credentials", assetHandler.BindCredential)
 		}
+
+		assetGroupHandler.RegisterRoutes(
+			protected,
+			func(code string) gin.HandlerFunc {
+				return security.RequirePermission(roleRepo, code)
+			},
+		)
 
 		assetCredentialRead := protected.Group("/assets")
 		assetCredentialRead.Use(
