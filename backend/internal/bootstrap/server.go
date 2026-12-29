@@ -11,12 +11,14 @@ import (
 
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/config"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/database"
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/assets"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/audit"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/auth"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/repository"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/security"
 	"github.com/aoc116/xiagaoxiagmu/backend/pkg/response"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -45,7 +47,9 @@ func NewServer(
 		return nil, errors.New("configuration and database are required")
 	}
 
-	masterKey, err := security.LoadMasterKey(os.Getenv("MASTER_KEY"))
+	masterKey, err := security.LoadMasterKey(
+		os.Getenv("MASTER_KEY"),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("load MASTER_KEY: %w", err)
 	}
@@ -76,6 +80,7 @@ func NewServer(
 	credentialRepo := repository.NewCredentialRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	sessionRepo := repository.NewAuthSessionRepository(db)
+	assetRepo := repository.NewAssetRepository(db)
 
 	authService := auth.NewService(
 		db,
@@ -93,17 +98,29 @@ func NewServer(
 
 	auditService := audit.NewService(auditRepo)
 
-	bootstrapTimeout := 30 * time.Second
-	ctx, cancel := timeLimitContext(bootstrapTimeout)
-	defer cancel()
+	assetService := assets.NewService(
+		assetRepo,
+		credentialRepo,
+		userRepo,
+		roleRepo,
+	)
+
+	bootstrapContext, bootstrapCancel := context.WithTimeout(
+		context.Background(),
+		30*time.Second,
+	)
+	defer bootstrapCancel()
 
 	if err := authService.InitializeAdmin(
-		ctx,
+		bootstrapContext,
 		os.Getenv("BOOTSTRAP_ADMIN_USERNAME"),
 		os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"),
 		os.Getenv("BOOTSTRAP_ADMIN_EMAIL"),
 	); err != nil {
-		return nil, fmt.Errorf("initialize administrator: %w", err)
+		return nil, fmt.Errorf(
+			"initialize administrator: %w",
+			err,
+		)
 	}
 
 	if cfg.App.Environment == "production" {
@@ -114,7 +131,7 @@ func NewServer(
 
 	engine := gin.New()
 
-	s := &Server{
+	server := &Server{
 		engine:     engine,
 		config:     cfg,
 		db:         db,
@@ -124,19 +141,17 @@ func NewServer(
 		jwtManager: jwtManager,
 	}
 
-	s.registerMiddleware(auditRepo)
-	s.registerRoutes(
+	server.registerMiddleware(auditRepo)
+
+	server.registerRoutes(
 		auth.NewHandler(authService),
 		credentials.NewHandler(credentialService),
 		audit.NewHandler(auditService),
+		assets.NewHandler(assetService),
 		roleRepo,
 	)
 
-	return s, nil
-}
-
-func timeLimitContext(timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), timeout)
+	return server, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -170,6 +185,7 @@ func (s *Server) registerMiddleware(
 		c.Header("X-Request-ID", requestID)
 
 		start := time.Now()
+
 		c.Next()
 
 		if s.logger != nil {
@@ -188,18 +204,27 @@ func (s *Server) registerMiddleware(
 	s.engine.Use(func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")
-		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Header(
+			"Referrer-Policy",
+			"strict-origin-when-cross-origin",
+		)
 		c.Header("Cache-Control", "no-store")
 		c.Next()
 	})
 
-	s.engine.Use(security.AuditMiddleware(auditRepo, s.logger))
+	s.engine.Use(
+		security.AuditMiddleware(
+			auditRepo,
+			s.logger,
+		),
+	)
 }
 
 func (s *Server) registerRoutes(
 	authHandler *auth.Handler,
 	credentialHandler *credentials.Handler,
 	auditHandler *audit.Handler,
+	assetHandler *assets.Handler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -207,36 +232,111 @@ func (s *Server) registerRoutes(
 	api.GET("/health", s.healthHandler)
 	api.GET("/version", s.versionHandler)
 
+	// Public authentication endpoints.
 	authRoutes := api.Group("/auth")
 	{
 		authRoutes.POST("/login", authHandler.Login)
 		authRoutes.POST("/refresh", authHandler.Refresh)
 	}
 
+	// All routes below require a valid Access Token.
 	protected := api.Group("")
 	protected.Use(security.JWTAuth(s.jwtManager))
+
 	{
 		protected.POST("/auth/logout", authHandler.Logout)
 		protected.GET("/auth/me", authHandler.Me)
 		protected.PUT("/auth/password", authHandler.ChangePassword)
 
-		credentialRoutes := protected.Group("/credentials")
-		credentialRoutes.Use(security.RequirePermission(roleRepo, "credentials.use"))
+		// Asset management.
+		assetRead := protected.Group("/assets")
+		assetRead.Use(
+			security.RequirePermission(
+				roleRepo,
+				"assets.read",
+			),
+		)
+
 		{
-			credentialRoutes.GET("", credentialHandler.List)
-			credentialRoutes.GET("/:id", credentialHandler.Get)
+			assetRead.GET("", assetHandler.List)
+			assetRead.GET("/:id", assetHandler.Get)
+			assetRead.POST("/:id/test", assetHandler.TestConnection)
+			assetRead.GET("/:id/health", assetHandler.Health)
+		}
+
+		assetWrite := protected.Group("/assets")
+		assetWrite.Use(
+			security.RequirePermission(
+				roleRepo,
+				"assets.write",
+			),
+		)
+
+		{
+			assetWrite.POST("", assetHandler.Create)
+			assetWrite.PUT("/:id", assetHandler.Update)
+			assetWrite.DELETE("/:id", assetHandler.Delete)
+			assetWrite.PUT("/:id/credentials", assetHandler.BindCredential)
+		}
+
+		assetCredentialRead := protected.Group("/assets")
+		assetCredentialRead.Use(
+			security.RequirePermission(
+				roleRepo,
+				"assets.read",
+			),
+		)
+		assetCredentialRead.Use(
+			security.RequirePermission(
+				roleRepo,
+				"credentials.use",
+			),
+		)
+
+		{
+			assetCredentialRead.GET(
+				"/:id/credentials",
+				assetHandler.GetCredentialMetadata,
+			)
+		}
+
+		// Credential management.
+		credentialRead := protected.Group("/credentials")
+		credentialRead.Use(
+			security.RequirePermission(
+				roleRepo,
+				"credentials.use",
+			),
+		)
+
+		{
+			credentialRead.GET("", credentialHandler.List)
+			credentialRead.GET("/:id", credentialHandler.Get)
 		}
 
 		credentialWrite := protected.Group("/credentials")
-		credentialWrite.Use(security.RequirePermission(roleRepo, "credentials.write"))
+		credentialWrite.Use(
+			security.RequirePermission(
+				roleRepo,
+				"credentials.write",
+			),
+		)
+
 		{
 			credentialWrite.POST("", credentialHandler.Create)
 			credentialWrite.PUT("/:id", credentialHandler.Update)
 			credentialWrite.DELETE("/:id", credentialHandler.Delete)
 		}
 
+		// Audit log: read only.
 		auditRoutes := protected.Group("/audit")
-		auditRoutes.Use(security.RequirePermission(roleRepo, "audit.read"))
+		auditRoutes.Use(
+			security.RequirePermission(
+				roleRepo,
+				"audit.read",
+			),
+		)
+
 		{
 			auditRoutes.GET("/logs", auditHandler.List)
 		}
@@ -248,10 +348,17 @@ func (s *Server) healthHandler(c *gin.Context) {
 
 	if err := database.Ping(ctx, s.db); err != nil {
 		if s.logger != nil {
-			s.logger.Error("database health check failed", "error", err)
+			s.logger.Error(
+				"database health check failed",
+				"error", err,
+				"request_id", c.GetString("request_id"),
+			)
 		}
 
-		response.ServiceUnavailable(c, "database unavailable")
+		response.ServiceUnavailable(
+			c,
+			"database unavailable",
+		)
 		return
 	}
 
@@ -268,6 +375,6 @@ func (s *Server) versionHandler(c *gin.Context) {
 		"version":     s.version,
 		"commit":      s.commit,
 		"environment": s.config.App.Environment,
-		"go_version": "1.23+",
+		"go_version":  "1.23+",
 	})
 }
