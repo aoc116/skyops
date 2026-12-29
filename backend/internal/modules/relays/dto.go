@@ -22,19 +22,19 @@ type CreateRelayRequest struct {
 }
 
 type UpdateRelayRequest struct {
-	Name           string `json:"name" binding:"required,max=128"`
-	Region         string `json:"region"`
-	LineTag        string `json:"line_tag"`
-	Address        string `json:"address" binding:"required,max=255"`
-	Port           int    `json:"port"`
-	ProtocolMode   string `json:"protocol_mode" binding:"required"`
-	TLSServerName  string `json:"tls_server_name"`
-	TLSCAPEM       string `json:"tls_ca_pem"`
-	Weight         int    `json:"weight"`
-	Priority       int    `json:"priority"`
-	MaxConnections int    `json:"max_connections"`
-	Description    string `json:"description"`
-	Status         int16  `json:"status"`
+	Name           string  `json:"name" binding:"required,max=128"`
+	Region         string  `json:"region"`
+	LineTag        string  `json:"line_tag"`
+	Address        string  `json:"address" binding:"required,max=255"`
+	Port           int     `json:"port"`
+	ProtocolMode   string  `json:"protocol_mode" binding:"required"`
+	TLSServerName  string  `json:"tls_server_name"`
+	TLSCAPEM       *string `json:"tls_ca_pem"`
+	Weight         int     `json:"weight"`
+	Priority       int     `json:"priority"`
+	MaxConnections int     `json:"max_connections"`
+	Description    string  `json:"description"`
+	Status         int16   `json:"status"`
 }
 
 type RelayListQuery struct {

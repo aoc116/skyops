@@ -97,7 +97,9 @@ func (s *Service) Update(
 	node.Port = request.Port
 	node.ProtocolMode = request.ProtocolMode
 	node.TLSServerName = request.TLSServerName
-	node.TLSCAPEM = request.TLSCAPEM
+	if request.TLSCAPEM != nil {
+		node.TLSCAPEM = *request.TLSCAPEM
+	}
 	node.Weight = request.Weight
 	node.Priority = request.Priority
 	node.MaxConnections = request.MaxConnections

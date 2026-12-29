@@ -69,11 +69,27 @@
             <template #title>SFTP 文件管理</template>
           </el-menu-item>
 
+          <el-menu-item
+            v-if="auth.hasPermission('remote.rdp')"
+            index="/rdp"
+          >
+            <el-icon><Monitor /></el-icon>
+            <template #title>Windows 远程桌面</template>
+          </el-menu-item>
+
           <el-divider class="menu-divider" />
 
           <div v-if="!collapsed" class="sidebar-section">
             平台管理
           </div>
+
+          <el-menu-item
+            v-if="auth.hasPermission('relay.read')"
+            index="/relays"
+          >
+            <el-icon><Connection /></el-icon>
+            <template #title>中转加速节点</template>
+          </el-menu-item>
 
           <el-menu-item
             v-if="auth.hasPermission('panels.read')"

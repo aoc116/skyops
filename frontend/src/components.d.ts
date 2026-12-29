@@ -34,6 +34,7 @@ declare module 'vue' {
     Delete: typeof import('@element-plus/icons-vue')['Delete']
     Download: typeof import('@element-plus/icons-vue')['Download']
     InfoFilled: typeof import('@element-plus/icons-vue')['InfoFilled']
+    CopyDocument: typeof import('@element-plus/icons-vue')['CopyDocument']
   }
 }
 

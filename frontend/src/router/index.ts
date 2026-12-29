@@ -12,6 +12,8 @@ import AssetsView from '../views/AssetsView.vue'
 import CredentialsView from '../views/CredentialsView.vue'
 import TerminalView from '../views/TerminalView.vue'
 import FilesView from '../views/FilesView.vue'
+import RdpView from '../views/RdpView.vue'
+import RelaysView from '../views/RelaysView.vue'
 import PanelsView from '../views/PanelsView.vue'
 import CdnView from '../views/CdnView.vue'
 import AuditView from '../views/AuditView.vue'
@@ -86,6 +88,24 @@ const routes: RouteRecordRaw[] = [
         meta: {
           title: 'SFTP 文件管理',
           permission: 'remote.files.read'
+        }
+      },
+      {
+        path: 'rdp',
+        name: 'RDP',
+        component: RdpView,
+        meta: {
+          title: 'Windows 远程桌面',
+          permission: 'remote.rdp'
+        }
+      },
+      {
+        path: 'relays',
+        name: 'Relays',
+        component: RelaysView,
+        meta: {
+          title: '中转加速节点',
+          permission: 'relay.read'
         }
       },
       {
