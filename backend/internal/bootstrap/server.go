@@ -15,6 +15,7 @@ import (
 	cdnmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/cdn"
 	credentialmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
 	panelmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/panels"
+	relaymodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/relays"
 	remotemodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/remote"
 
 	cdnprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/cdn"
@@ -26,6 +27,7 @@ import (
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/config"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/database"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote"
+	guacdprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote/guacd"
 	sshprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote/ssh"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/repository"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/security"
@@ -47,7 +49,8 @@ type Server struct {
 
 	jwtManager *security.JWTManager
 
-	ticketCleanupStop chan struct{}
+	ticketCleanupStop    chan struct{}
+	rdpTicketCleanupStop chan struct{}
 }
 
 func NewServer(
@@ -131,6 +134,9 @@ func NewServer(
 		return nil, fmt.Errorf("initialize administrator: %w", err)
 	}
 
+	relayRepo := repository.NewRelayNodeRepository(db)
+	relayService := relaymodule.NewService(relayRepo)
+
 	// Remote Gateway Registry.
 	remoteRegistry := remote.NewRegistry()
 
@@ -146,6 +152,22 @@ func NewServer(
 	ticketManager := remotemodule.NewTicketManager(
 		30*time.Second,
 		10000,
+	)
+
+	rdpProvider := guacdprovider.NewClient()
+
+	rdpTicketManager := remotemodule.NewRDPTicketManager(
+		30*time.Second,
+		10000,
+	)
+
+	rdpService := remotemodule.NewRDPService(
+		assetService,
+		credentialService,
+		relayService,
+		rdpProvider,
+		rdpTicketManager,
+		auditRepo,
 	)
 
 	remoteService := remotemodule.NewService(
@@ -215,16 +237,18 @@ func NewServer(
 	engine := gin.New()
 
 	ticketCleanupStop := make(chan struct{})
+	rdpTicketCleanupStop := make(chan struct{})
 
 	server := &Server{
-		engine:            engine,
-		config:            cfg,
-		db:                db,
-		logger:            appLogger,
-		version:           version,
-		commit:            commit,
-		jwtManager:        jwtManager,
-		ticketCleanupStop: ticketCleanupStop,
+		engine:               engine,
+		config:               cfg,
+		db:                   db,
+		logger:               appLogger,
+		version:              version,
+		commit:               commit,
+		jwtManager:           jwtManager,
+		ticketCleanupStop:    ticketCleanupStop,
+		rdpTicketCleanupStop: rdpTicketCleanupStop,
 	}
 
 	server.registerMiddleware(auditRepo)
@@ -236,6 +260,8 @@ func NewServer(
 		assetmodule.NewHandler(assetService),
 		remotemodule.NewHandler(remoteService),
 		remotemodule.NewSFTPHandler(sftpService),
+		remotemodule.NewRDPHandler(rdpService),
+		relaymodule.NewHandler(relayService),
 		panelmodule.NewHandler(panelService),
 		cdnmodule.NewHandler(cdnService),
 		roleRepo,
@@ -246,10 +272,16 @@ func NewServer(
 		10*time.Second,
 	)
 
+	go rdpTicketManager.RunCleanup(
+		rdpTicketCleanupStop,
+		10*time.Second,
+	)
+
 	if appLogger != nil {
 		appLogger.Info(
 			"providers registered",
-			"remote", []string{"ssh"},
+			"remote", []string{"ssh", "rdp-guacd"},
+			"relays", "multi-region",
 			"panels", []string{"bt", "1panel"},
 			"cdn", []string{"skycdn"},
 		)
@@ -277,6 +309,11 @@ func (s *Server) Close() {
 	if s.ticketCleanupStop != nil {
 		close(s.ticketCleanupStop)
 		s.ticketCleanupStop = nil
+	}
+
+	if s.rdpTicketCleanupStop != nil {
+		close(s.rdpTicketCleanupStop)
+		s.rdpTicketCleanupStop = nil
 	}
 }
 
@@ -333,6 +370,8 @@ func (s *Server) registerRoutes(
 	assetHandler *assetmodule.Handler,
 	remoteHandler *remotemodule.Handler,
 	sftpHandler *remotemodule.SFTPHandler,
+	rdpHandler *remotemodule.RDPHandler,
+	relayHandler *relaymodule.Handler,
 	panelHandler *panelmodule.Handler,
 	cdnHandler *cdnmodule.Handler,
 	roleRepo *repository.RoleRepository,
@@ -466,6 +505,37 @@ func (s *Server) registerRoutes(
 			remoteFileWrite.DELETE("/:asset_id/files", sftpHandler.Delete)
 		}
 
+		remoteRDP := protected.Group("/remote")
+		remoteRDP.Use(
+			security.RequirePermission(roleRepo, "remote.rdp"),
+		)
+		{
+			remoteRDP.POST(
+				"/:asset_id/rdp/ticket",
+				rdpHandler.CreateTicket,
+			)
+		}
+
+		relayRead := protected.Group("/relays")
+		relayRead.Use(
+			security.RequirePermission(roleRepo, "relay.read"),
+		)
+		{
+			relayRead.GET("", relayHandler.List)
+			relayRead.GET("/:id", relayHandler.Get)
+		}
+
+		relayWrite := protected.Group("/relays")
+		relayWrite.Use(
+			security.RequirePermission(roleRepo, "relay.write"),
+		)
+		{
+			relayWrite.POST("", relayHandler.Create)
+			relayWrite.PUT("/:id", relayHandler.Update)
+			relayWrite.DELETE("/:id", relayHandler.Delete)
+			relayWrite.POST("/:id/probe", relayHandler.Probe)
+		}
+
 		// Panel read.
 		panelRead := protected.Group("/panels")
 		panelRead.Use(
@@ -532,6 +602,7 @@ func (s *Server) registerRoutes(
 
 	// One-time-ticket WebSocket terminal.
 	s.engine.GET("/ws/terminal", remoteHandler.WebSocketTerminal)
+	s.engine.GET("/ws/rdp", rdpHandler.WebSocketRDP)
 }
 
 func (s *Server) healthHandler(c *gin.Context) {
