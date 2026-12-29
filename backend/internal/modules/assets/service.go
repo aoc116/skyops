@@ -3,6 +3,7 @@ package assets
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -27,10 +28,49 @@ var (
 )
 
 type Service struct {
-	assets      *repository.AssetRepository
-	credentials *repository.CredentialRepository
-	users       *repository.UserRepository
-	roles       *repository.RoleRepository
+	assets       *repository.AssetRepository
+	credentials  *repository.CredentialRepository
+	users        *repository.UserRepository
+	roles        *repository.RoleRepository
+	linuxMetrics *LinuxMetricsCoordinator
+	metricsStore interface {
+		ClearLinuxMetrics(ctx context.Context, assetID int64) error
+	}
+}
+
+func (s *Service) SetLinuxMetricsCoordinator(coordinator *LinuxMetricsCoordinator) {
+	s.linuxMetrics = coordinator
+}
+
+func (s *Service) SetLinuxMetricsStore(store interface {
+	ClearLinuxMetrics(ctx context.Context, assetID int64) error
+}) {
+	s.metricsStore = store
+}
+
+func (s *Service) CollectHealthMetrics(
+	ctx context.Context,
+	assetID int64,
+	osType string,
+	port int,
+	credentialBound bool,
+) LinuxMetricsProbeResult {
+	if s == nil || s.linuxMetrics == nil {
+		if osType != "linux" {
+			return LinuxMetricsProbeResult{}
+		}
+
+		return LinuxMetricsProbeResult{
+			MetricsError: "Linux 指标采集服务未初始化",
+		}
+	}
+
+	return s.linuxMetrics.Probe(ctx, LinuxMetricsProbeRequest{
+		AssetID:         assetID,
+		OSType:          osType,
+		Port:            port,
+		CredentialBound: credentialBound,
+	})
 }
 
 func NewService(
@@ -159,6 +199,8 @@ func (s *Service) Update(
 	updated.Status = status
 	updated.UpdatedBy = &userID
 
+	wasLinux := asset.IsLinuxSSHAsset()
+
 	err = s.assets.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&models.Asset{}).
 			Where("id = ?", id).
@@ -197,6 +239,14 @@ func (s *Service) Update(
 
 	if err != nil {
 		return nil, fmt.Errorf("update asset: %w", err)
+	}
+
+	if wasLinux && !updated.IsLinuxSSHAsset() && s.metricsStore != nil {
+		if err := s.metricsStore.ClearLinuxMetrics(ctx, id); err != nil {
+			return nil, err
+		}
+		updated.LastMetrics = nil
+		updated.LastMetricsAt = nil
 	}
 
 	configured := updated.CredentialID != nil
@@ -437,9 +487,10 @@ func (s *Service) TestConnection(
 		return nil, fmt.Errorf("update asset health: %w", updateErr)
 	}
 
-	return &TestResponse{
+	response := &TestResponse{
 		AssetID:    id,
 		Success:    success,
+		Online:     success,
 		Status:     string(healthStatus),
 		Mode:       mode,
 		Address:    address,
@@ -447,7 +498,22 @@ func (s *Service) TestConnection(
 		HTTPStatus: httpStatus,
 		Message:    message,
 		TestedAt:   time.Now().UTC(),
-	}, nil
+	}
+
+	if success && asset.IsLinuxSSHAsset() {
+		metricsResult := s.CollectHealthMetrics(
+			ctx,
+			asset.ID,
+			"linux",
+			*asset.Port,
+			asset.CredentialID != nil && *asset.CredentialID > 0,
+		)
+		response.LinuxMetrics = metricsResult.LinuxMetrics
+		response.MetricsError = metricsResult.MetricsError
+		response.MetricsCollectedAt = metricsResult.MetricsCollectedAt
+	}
+
+	return response, nil
 }
 
 func (s *Service) Health(
@@ -680,6 +746,22 @@ func normalizePagination(
 	return page, pageSize
 }
 
+func linuxMetricsForResponse(asset *models.Asset) json.RawMessage {
+	if asset == nil || !asset.IsLinuxSSHAsset() || len(asset.LastMetrics) == 0 {
+		return nil
+	}
+
+	return asset.LastMetrics
+}
+
+func linuxMetricsAtForResponse(asset *models.Asset) *time.Time {
+	if asset == nil || !asset.IsLinuxSSHAsset() {
+		return nil
+	}
+
+	return asset.LastMetricsAt
+}
+
 func toAssetResponse(
 	asset *models.Asset,
 	credentialConfigured bool,
@@ -702,6 +784,8 @@ func toAssetResponse(
 		CredentialConfigured: credentialConfigured,
 		LastHealthStatus:     asset.LastHealthStatus,
 		LastHealthCheckAt:    asset.LastHealthCheckAt,
+		LastMetrics:          linuxMetricsForResponse(asset),
+		LastMetricsAt:        linuxMetricsAtForResponse(asset),
 		CreatedBy:            asset.CreatedBy,
 		UpdatedBy:            asset.UpdatedBy,
 		CreatedAt:            asset.CreatedAt,

@@ -58,6 +58,9 @@ export interface Asset {
   credential_configured?: boolean
   status: number
   last_health_status?: string
+  last_metrics?: import('./assets').AssetLinuxMetrics | null
+  last_metrics_at?: string | null
+  metrics_error?: string
   created_at?: string
   updated_at?: string
 }

@@ -154,6 +154,84 @@
           </template>
         </el-table-column>
 
+        <el-table-column label="系统指标" min-width="240">
+          <template #default="{ row }">
+            <template v-if="isLinuxAssetType((row as Asset).type, (row as Asset).metadata)">
+              <el-popover
+                v-if="(row as Asset).last_metrics"
+                placement="left"
+                :width="320"
+                trigger="hover"
+              >
+                <template #reference>
+                  <div class="metrics-summary" @click="showMetrics(row as Asset)">
+                    <div class="metric-summary-line">
+                      <span>负载</span>
+                      <strong>
+                        {{ formatMetricNumber((row as Asset).last_metrics!.load_1m) }}
+                        /
+                        {{ formatMetricNumber((row as Asset).last_metrics!.load_5m) }}
+                        /
+                        {{ formatMetricNumber((row as Asset).last_metrics!.load_15m) }}
+                      </strong>
+                    </div>
+                    <div class="metric-summary-line">
+                      <span>内存</span>
+                      <strong>{{ (row as Asset).last_metrics!.mem_usage_percent.toFixed(1) }}%</strong>
+                    </div>
+                    <div class="metric-summary-line">
+                      <span>硬盘</span>
+                      <strong>
+                        {{ (row as Asset).last_metrics!.disk_used_gb.toFixed(1) }}
+                        /
+                        {{ (row as Asset).last_metrics!.disk_total_gb.toFixed(1) }} GB
+                      </strong>
+                    </div>
+                    <div class="metric-summary-line">
+                      <span>带宽 ↓ / ↑</span>
+                      <strong>
+                        {{ formatBandwidth((row as Asset).last_metrics!.net_rx_mbps) }}
+                        /
+                        {{ formatBandwidth((row as Asset).last_metrics!.net_tx_mbps) }}
+                      </strong>
+                    </div>
+                    <el-button link type="primary" size="small" @click.stop="showMetrics(row as Asset)">
+                      详细指标
+                    </el-button>
+                  </div>
+                </template>
+                <div class="metrics-popover">
+                  <div>运行时间：{{ (row as Asset).last_metrics!.uptime_human }}</div>
+                  <div
+                    v-for="disk in (row as Asset).last_metrics!.disks"
+                    :key="disk.mount"
+                  >
+                    {{ disk.mount }} · {{ disk.used_gb.toFixed(1) }} / {{ disk.total_gb.toFixed(1) }} GB
+                  </div>
+                </div>
+              </el-popover>
+
+              <el-tooltip
+                v-else-if="(row as Asset).metrics_error"
+                :content="(row as Asset).metrics_error"
+              >
+                <span class="metrics-unavailable">在线 · 指标暂不可用</span>
+              </el-tooltip>
+
+              <span v-else class="metrics-unavailable">等待首次采集</span>
+            </template>
+
+            <span
+              v-else-if="isWindowsAssetType((row as Asset).type, (row as Asset).metadata)"
+              class="metrics-unavailable"
+            >
+              —
+            </span>
+
+            <span v-else class="metrics-unavailable">不适用</span>
+          </template>
+        </el-table-column>
+
         <el-table-column label="健康状态" width="105">
           <template #default="{ row }">
             <el-tag
@@ -463,6 +541,102 @@
       v-model="policiesVisible"
       @changed="loadHardeningStatuses"
     />
+
+    <el-dialog
+      v-model="metricsVisible"
+      :title="`${metricsAsset?.name || 'Linux 服务器'} · 系统指标`"
+      width="720px"
+    >
+      <template v-if="metricsDetail">
+        <div class="metrics-detail-header">
+          <div>
+            <small>操作系统</small>
+            <strong>{{ metricsDetail.os_pretty }}</strong>
+          </div>
+          <div>
+            <small>内核</small>
+            <strong>{{ metricsDetail.kernel }}</strong>
+          </div>
+          <div>
+            <small>运行时间</small>
+            <strong>{{ metricsDetail.uptime_human }}</strong>
+          </div>
+        </div>
+
+        <el-divider content-position="left">CPU 与负载</el-divider>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <div class="metrics-detail-card">
+              <small>CPU 使用率</small>
+              <strong>{{ metricsDetail.cpu_usage_percent.toFixed(1) }}%</strong>
+              <el-progress :percentage="metricsDetail.cpu_usage_percent" :stroke-width="7" />
+              <small>{{ metricsDetail.cpu_cores }} 核 CPU</small>
+            </div>
+          </el-col>
+          <el-col :span="12">
+            <div class="metrics-detail-card">
+              <small>系统负载</small>
+              <strong>{{ metricsDetail.load_1m.toFixed(2) }}</strong>
+              <div class="load-breakdown">
+                1 分钟 / {{ metricsDetail.load_5m.toFixed(2) }} · {{ metricsDetail.load_15m.toFixed(2) }}
+              </div>
+            </div>
+          </el-col>
+        </el-row>
+
+        <el-divider content-position="left">内存</el-divider>
+        <div class="metrics-detail-card">
+          <div class="metrics-detail-row">
+            <strong>
+              {{ formatMemory(metricsDetail.mem_used_mb) }}
+              /
+              {{ formatMemory(metricsDetail.mem_total_mb) }}
+            </strong>
+            <span>{{ metricsDetail.mem_usage_percent.toFixed(1) }}%</span>
+          </div>
+          <el-progress :percentage="metricsDetail.mem_usage_percent" :stroke-width="8" />
+        </div>
+
+        <el-divider content-position="left">硬盘分区</el-divider>
+        <el-table :data="metricsDetail.disks" size="small" max-height="220">
+          <el-table-column prop="mount" label="挂载点" min-width="150" />
+          <el-table-column label="容量" width="150">
+            <template #default="{ row }">
+              {{ (row as AssetLinuxDisk).used_gb.toFixed(1) }}
+              /
+              {{ (row as AssetLinuxDisk).total_gb.toFixed(1) }} GB
+            </template>
+          </el-table-column>
+          <el-table-column label="使用率" min-width="160">
+            <template #default="{ row }">
+              <el-progress :percentage="(row as AssetLinuxDisk).usage_percent" :stroke-width="7" />
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-divider content-position="left">实时网络带宽</el-divider>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <div class="bandwidth-card">
+              <span>↓ 下行接收</span>
+              <strong>{{ formatBandwidth(metricsDetail.net_rx_mbps) }}</strong>
+            </div>
+          </el-col>
+          <el-col :span="12">
+            <div class="bandwidth-card">
+              <span>↑ 上行发送</span>
+              <strong>{{ formatBandwidth(metricsDetail.net_tx_mbps) }}</strong>
+            </div>
+          </el-col>
+        </el-row>
+
+        <div class="metrics-collected-at">
+          最近采集：{{ formatHardeningDate(metricsDetail.collected_at) }}
+        </div>
+      </template>
+
+      <el-empty v-else description="当前没有可展示的 Linux 系统指标" />
+    </el-dialog>
   </div>
 </template>
 
@@ -500,6 +674,16 @@ import {
 
 import { useAuthStore } from '../stores/auth'
 import { getErrorMessage } from '../api/http'
+import {
+  assetMetricsAPI,
+  isLinuxAssetType,
+  isWindowsAssetType,
+  formatMemory,
+  formatBandwidth,
+  formatMetricNumber,
+  type AssetLinuxMetrics,
+  type AssetLinuxDisk
+} from '../api/assets'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -509,6 +693,9 @@ const policiesVisible = ref(false)
 const selectedAsset = ref<Asset>()
 const hardeningStatuses = ref<Record<number, string>>({})
 const hardeningTimes = ref<Record<number, string>>({})
+const metricsVisible = ref(false)
+const metricsAsset = ref<Asset>()
+const metricsDetail = ref<AssetLinuxMetrics>()
 
 const hardeningAsset = computed(() => {
   const asset = selectedAsset.value
@@ -878,16 +1065,43 @@ async function saveAsset(): Promise<void> {
   }
 }
 
+function showMetrics(asset: Asset): void {
+  if (!isLinuxAssetType(asset.type, asset.metadata)) {
+    return
+  }
+
+  metricsAsset.value = asset
+  metricsDetail.value = asset.last_metrics || undefined
+  metricsVisible.value = true
+}
+
 async function testAsset(row: Asset): Promise<void> {
   testingID.value = row.id
 
   try {
-    const result = await assetsAPI.test(row.id)
+    const result = await assetMetricsAPI.healthCheck(row.id)
+
+    row.last_health_status = result.success || result.online ? 'healthy' : 'unhealthy'
+
+    if (isLinuxAssetType(row.type, row.metadata)) {
+      if (result.linux_metrics) {
+        row.last_metrics = result.linux_metrics
+        row.last_metrics_at = result.metrics_collected_at || result.linux_metrics.collected_at
+        row.metrics_error = ''
+      } else {
+        row.metrics_error = result.metrics_error || '本次未取得 Linux 系统指标'
+      }
+    } else {
+      row.last_metrics = null
+      row.metrics_error = ''
+    }
 
     ElMessage({
-      type: result.success ? 'success' : 'warning',
+      type: result.success || result.online ? 'success' : 'warning',
       message: result.message || (
-        result.success ? '连接测试成功' : '连接测试失败'
+        result.success || result.online
+          ? `探测成功，RTT ${result.latency_ms} ms`
+          : '资产连接失败'
       )
     })
   } catch (error) {
@@ -1076,6 +1290,122 @@ onMounted(() => {
 .hardening-status small {
   color: #9ba5b4;
   font-size: 11px;
+}
+
+.metrics-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.metric-summary-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+}
+
+.metric-summary-line span {
+  color: #929eae;
+}
+
+.metric-summary-line strong {
+  color: #344054;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.metrics-unavailable {
+  color: #a0a9b6;
+  font-size: 10px;
+}
+
+.metrics-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.metrics-detail-header {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 15px;
+  border-radius: 8px;
+  background: #f6f8fc;
+}
+
+.metrics-detail-header > div {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.metrics-detail-header small,
+.metrics-detail-card > small {
+  color: #929eae;
+  font-size: 10px;
+}
+
+.metrics-detail-header strong {
+  color: #344054;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.metrics-detail-card {
+  padding: 14px;
+  border: 1px solid #e9edf3;
+  border-radius: 8px;
+}
+
+.metrics-detail-card > strong {
+  display: block;
+  margin: 10px 0;
+  color: #344054;
+  font-size: 23px;
+}
+
+.metrics-detail-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+
+.load-breakdown {
+  margin-top: 8px;
+  color: #929eae;
+  font-size: 10px;
+}
+
+.bandwidth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px;
+  border-radius: 8px;
+  background: #f6f8fc;
+}
+
+.bandwidth-card span {
+  color: #929eae;
+  font-size: 10px;
+}
+
+.bandwidth-card strong {
+  color: #20a879;
+  font-size: 20px;
+}
+
+.metrics-collected-at {
+  margin-top: 16px;
+  color: #9aa4b3;
+  font-size: 10px;
+  text-align: right;
 }
 
 .action-group {

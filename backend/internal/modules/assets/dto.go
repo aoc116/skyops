@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/models"
@@ -62,6 +63,8 @@ type AssetResponse struct {
 	CredentialConfigured bool                     `json:"credential_configured"`
 	LastHealthStatus     models.AssetHealthStatus `json:"last_health_status"`
 	LastHealthCheckAt    *time.Time               `json:"last_health_check_at,omitempty"`
+	LastMetrics          json.RawMessage          `json:"last_metrics,omitempty"`
+	LastMetricsAt        *time.Time               `json:"last_metrics_at,omitempty"`
 	CreatedBy            *int64                   `json:"created_by,omitempty"`
 	UpdatedBy            *int64                   `json:"updated_by,omitempty"`
 	CreatedAt            time.Time                `json:"created_at"`
@@ -99,15 +102,19 @@ type TestRequest struct {
 }
 
 type TestResponse struct {
-	AssetID    int64     `json:"asset_id"`
-	Success    bool      `json:"success"`
-	Status     string    `json:"status"`
-	Mode       string    `json:"mode"`
-	Address    string    `json:"address"`
-	LatencyMS  int64     `json:"latency_ms"`
-	HTTPStatus int       `json:"http_status,omitempty"`
-	Message    string    `json:"message"`
-	TestedAt   time.Time `json:"tested_at"`
+	AssetID            int64              `json:"asset_id"`
+	Success            bool               `json:"success"`
+	Online             bool               `json:"online"`
+	Status             string             `json:"status"`
+	Mode               string             `json:"mode"`
+	Address            string             `json:"address"`
+	LatencyMS          int64              `json:"latency_ms"`
+	HTTPStatus         int                `json:"http_status,omitempty"`
+	Message            string             `json:"message"`
+	TestedAt           time.Time          `json:"tested_at"`
+	LinuxMetrics       *AssetLinuxMetrics `json:"linux_metrics,omitempty"`
+	MetricsError       string             `json:"metrics_error,omitempty"`
+	MetricsCollectedAt *time.Time         `json:"metrics_collected_at,omitempty"`
 }
 
 type HealthResponse struct {

@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -76,6 +77,8 @@ type Asset struct {
 	Status            AssetStatus       `gorm:"default:1" json:"status"`
 	LastHealthStatus  AssetHealthStatus `gorm:"size:32" json:"last_health_status"`
 	LastHealthCheckAt *time.Time        `json:"last_health_check_at,omitempty"`
+	LastMetrics       json.RawMessage   `gorm:"type:jsonb" json:"last_metrics,omitempty"`
+	LastMetricsAt     *time.Time        `gorm:"column:last_metrics_at" json:"last_metrics_at,omitempty"`
 	CreatedBy         *int64            `json:"created_by,omitempty"`
 	UpdatedBy         *int64            `json:"updated_by,omitempty"`
 	CreatedAt         time.Time         `json:"created_at"`
@@ -129,6 +132,27 @@ func (a *Asset) MetadataString(key string) string {
 	}
 
 	return result
+}
+
+func (a *Asset) IsLinuxSSHAsset() bool {
+	if a == nil {
+		return false
+	}
+
+	osName := strings.ToLower(strings.TrimSpace(a.MetadataString("os")))
+	if osName == "" {
+		osName = strings.ToLower(strings.TrimSpace(a.MetadataString("os_type")))
+	}
+	if osName == "windows" {
+		return false
+	}
+
+	switch strings.ToLower(strings.TrimSpace(string(a.Type))) {
+	case "server", "cloud", "linux", "linux_ssh", "ssh", "linux_server":
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *Asset) MetadataJSON() json.RawMessage {

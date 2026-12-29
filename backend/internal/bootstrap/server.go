@@ -155,6 +155,20 @@ func NewServer(
 		10000,
 	)
 
+	metricsRepository := repository.NewAssetMetricsRepository(db)
+	metricsRunner := assetmodule.NewSSHMetricsRunnerAdapter(sshMetricsDialer{
+		assets:      assetRepo,
+		credentials: credentialService,
+	})
+	metricsCollector := assetmodule.NewLinuxMetricsCollectorWithTimeout(
+		metricsRunner,
+		9*time.Second,
+	)
+	assetService.SetLinuxMetricsCoordinator(
+		assetmodule.NewLinuxMetricsCoordinator(metricsCollector, metricsRepository),
+	)
+	assetService.SetLinuxMetricsStore(metricsRepository)
+
 	rdpProvider := guacdprovider.NewClient()
 
 	rdpTicketManager := remotemodule.NewRDPTicketManager(
@@ -439,6 +453,7 @@ func (s *Server) registerRoutes(
 			assetRead.GET("", assetHandler.List)
 			assetRead.GET("/:id", assetHandler.Get)
 			assetRead.POST("/:id/test", assetHandler.TestConnection)
+			assetRead.POST("/:id/health-check", assetHandler.TestConnection)
 			assetRead.GET("/:id/health", assetHandler.Health)
 		}
 
