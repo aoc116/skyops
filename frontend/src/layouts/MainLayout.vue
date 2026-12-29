@@ -50,36 +50,6 @@
           <el-divider class="menu-divider" />
 
           <div v-if="!collapsed" class="sidebar-section">
-            远程运维
-          </div>
-
-          <el-menu-item
-            v-if="auth.hasPermission('remote.terminal')"
-            index="/terminal"
-          >
-            <el-icon><Monitor /></el-icon>
-            <template #title>SSH 远程终端</template>
-          </el-menu-item>
-
-          <el-menu-item
-            v-if="auth.hasPermission('remote.files.read')"
-            index="/files"
-          >
-            <el-icon><FolderOpened /></el-icon>
-            <template #title>SFTP 文件管理</template>
-          </el-menu-item>
-
-          <el-menu-item
-            v-if="auth.hasPermission('remote.rdp')"
-            index="/rdp"
-          >
-            <el-icon><Monitor /></el-icon>
-            <template #title>Windows 远程桌面</template>
-          </el-menu-item>
-
-          <el-divider class="menu-divider" />
-
-          <div v-if="!collapsed" class="sidebar-section">
             平台管理
           </div>
 
@@ -145,7 +115,25 @@
             </el-icon>
           </el-button>
 
-          <el-breadcrumb separator="/">
+          <div
+            v-if="isRemoteWorkspace"
+            class="workspace-breadcrumb"
+          >
+            <el-button
+              text
+              type="primary"
+              @click="backToAssets"
+            >
+              <el-icon><ArrowLeft /></el-icon>
+              返回资产管理
+            </el-button>
+
+            <el-icon><ArrowRight /></el-icon>
+
+            <span>{{ workspaceTitle }}</span>
+          </div>
+
+          <el-breadcrumb v-else separator="/">
             <el-breadcrumb-item>工作空间</el-breadcrumb-item>
             <el-breadcrumb-item>
               {{ currentTitle }}
@@ -309,9 +297,34 @@ const passwordRules: FormRules = {
   ]
 }
 
+const isRemoteWorkspace = computed(() =>
+  route.path.includes('/terminal') ||
+  route.path.includes('/rdp') ||
+  route.path.includes('/files')
+)
+
 const activeMenu = computed(() => {
+  if (typeof route.meta.activeMenu === 'string') {
+    return route.meta.activeMenu
+  }
+
+  if (isRemoteWorkspace.value) {
+    return '/assets'
+  }
+
   return route.path
 })
+
+const workspaceTitle = computed(() => {
+  if (route.path.includes('/terminal')) return 'SSH 终端'
+  if (route.path.includes('/rdp')) return 'Windows 远程桌面'
+  if (route.path.includes('/files')) return 'SFTP 文件管理'
+  return '远程工作区'
+})
+
+function backToAssets(): void {
+  void router.push('/assets')
+}
 
 const currentTitle = computed(() => {
   return typeof route.meta.title === 'string'
@@ -557,6 +570,19 @@ async function submitPassword(): Promise<void> {
 
 .collapse-button {
   font-size: 18px;
+}
+
+.workspace-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 11px;
+  color: #7e8a9b;
+}
+
+.workspace-breadcrumb span {
+  color: #344054;
+  font-weight: 600;
 }
 
 .user-profile {

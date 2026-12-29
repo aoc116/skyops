@@ -25,6 +25,7 @@ declare module 'vue-router' {
     title?: string
     permission?: string
     requiresAuth?: boolean
+    activeMenu?: string
   }
 }
 
@@ -73,30 +74,36 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
-        path: 'terminal',
-        name: 'Terminal',
+        path: 'assets/:id/terminal',
+        name: 'AssetTerminal',
         component: TerminalView,
+        props: true,
         meta: {
-          title: 'SSH 远程终端',
-          permission: 'remote.terminal'
+          title: 'SSH 终端',
+          permission: 'remote.terminal',
+          activeMenu: '/assets'
         }
       },
       {
-        path: 'files',
-        name: 'Files',
-        component: FilesView,
-        meta: {
-          title: 'SFTP 文件管理',
-          permission: 'remote.files.read'
-        }
-      },
-      {
-        path: 'rdp',
-        name: 'RDP',
+        path: 'assets/:id/rdp',
+        name: 'AssetRDP',
         component: RdpView,
+        props: true,
         meta: {
           title: 'Windows 远程桌面',
-          permission: 'remote.rdp'
+          permission: 'remote.rdp',
+          activeMenu: '/assets'
+        }
+      },
+      {
+        path: 'assets/:id/files',
+        name: 'AssetFiles',
+        component: FilesView,
+        props: true,
+        meta: {
+          title: 'SFTP 文件管理',
+          permission: 'remote.files.read',
+          activeMenu: '/assets'
         }
       },
       {
@@ -136,6 +143,54 @@ const routes: RouteRecordRaw[] = [
         }
       }
     ]
+  },
+  {
+    path: '/terminal',
+    name: 'LegacyTerminal',
+    redirect: to => {
+      const assetID = String(to.query.assetId || '')
+
+      if (!/^[1-9]\d*$/.test(assetID)) {
+        return '/assets'
+      }
+
+      return {
+        path: `/assets/${assetID}/terminal`
+      }
+    }
+  },
+  {
+    path: '/rdp',
+    name: 'LegacyRDP',
+    redirect: to => {
+      const assetID = String(to.query.assetId || '')
+
+      if (!/^[1-9]\d*$/.test(assetID)) {
+        return '/assets'
+      }
+
+      return {
+        path: `/assets/${assetID}/rdp`,
+        query: {
+          relayMode: to.query.relayMode || 'auto'
+        }
+      }
+    }
+  },
+  {
+    path: '/files',
+    name: 'LegacyFiles',
+    redirect: to => {
+      const assetID = String(to.query.assetId || '')
+
+      if (!/^[1-9]\d*$/.test(assetID)) {
+        return '/assets'
+      }
+
+      return {
+        path: `/assets/${assetID}/files`
+      }
+    }
   },
   {
     path: '/:pathMatch(.*)*',

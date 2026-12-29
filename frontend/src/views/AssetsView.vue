@@ -8,14 +8,24 @@
         </p>
       </div>
 
-      <el-button
-        v-if="auth.hasPermission('assets.write')"
-        type="primary"
-        :icon="Plus"
-        @click="openCreate"
-      >
-        新建资产
-      </el-button>
+      <div class="header-actions">
+        <el-button
+          v-if="auth.hasPermission('hardening.policy.write') || auth.hasPermission('hardening.read')"
+          :icon="Setting"
+          @click="policiesVisible = true"
+        >
+          固定端口与白名单策略模板
+        </el-button>
+
+        <el-button
+          v-if="auth.hasPermission('assets.write')"
+          type="primary"
+          :icon="Plus"
+          @click="openCreate"
+        >
+          新建资产
+        </el-button>
+      </div>
     </div>
 
     <el-card shadow="never" class="filter-card">
@@ -126,6 +136,24 @@
           </template>
         </el-table-column>
 
+        <el-table-column label="首次安全加固" min-width="150">
+          <template #default="{ row }">
+            <div class="hardening-status">
+              <el-tag
+                size="small"
+                :type="hardeningBadgeType(row as Asset)"
+              >
+                {{ hardeningBadgeLabel(row as Asset) }}
+              </el-tag>
+              <small>
+                {{ hardeningTimes[(row as Asset).id]
+                  ? formatHardeningDate(hardeningTimes[(row as Asset).id])
+                  : '尚无加固记录' }}
+              </small>
+            </div>
+          </template>
+        </el-table-column>
+
         <el-table-column label="健康状态" width="105">
           <template #default="{ row }">
             <el-tag
@@ -151,11 +179,56 @@
         <el-table-column
           v-if="auth.hasPermission('assets.write') || auth.hasPermission('assets.read')"
           label="操作"
-          width="270"
+          width="420"
           fixed="right"
         >
           <template #default="{ row }">
             <div class="action-group">
+              <el-button
+                v-if="isLinuxAsset(row as Asset) && auth.hasPermission('remote.terminal')"
+                link
+                type="primary"
+                @click="openTerminal(row as Asset)"
+              >
+                SSH 终端
+              </el-button>
+
+              <el-button
+                v-if="isLinuxAsset(row as Asset) && auth.hasPermission('remote.files.read')"
+                link
+                type="primary"
+                @click="openFiles(row as Asset)"
+              >
+                SFTP 文件
+              </el-button>
+
+              <el-dropdown
+                v-if="isWindowsAsset(row as Asset) && auth.hasPermission('remote.rdp')"
+                @command="command => openRDP(row as Asset, String(command))"
+              >
+                <el-button link type="primary">
+                  RDP 桌面
+                  <el-icon><ArrowDown /></el-icon>
+                </el-button>
+
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="auto">自动选优中转</el-dropdown-item>
+                    <el-dropdown-item command="manual">手动指定中转</el-dropdown-item>
+                    <el-dropdown-item command="default">资产默认中转</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+
+              <el-button
+                v-if="auth.hasPermission('hardening.execute') && isRemoteAsset(row as Asset)"
+                link
+                :type="isHardened(row as Asset) ? 'success' : 'warning'"
+                @click="openHardening(row as Asset)"
+              >
+                {{ isHardened(row as Asset) ? '加固详情' : '安全加固' }}
+              </el-button>
+
               <el-button
                 link
                 type="primary"
@@ -378,11 +451,24 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <HardeningDialog
+      v-if="selectedAsset"
+      v-model="hardeningVisible"
+      :asset="hardeningAsset"
+      @completed="handleHardeningCompleted"
+    />
+
+    <HardeningPoliciesDrawer
+      v-model="policiesVisible"
+      @changed="loadHardeningStatuses"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
   Search,
@@ -393,8 +479,16 @@ import {
   Connection,
   Promotion,
   ArrowDown,
-  Lock
+  Lock,
+  Setting
 } from '@element-plus/icons-vue'
+
+import HardeningDialog from '../components/HardeningDialog.vue'
+import HardeningPoliciesDrawer from '../components/HardeningPoliciesDrawer.vue'
+import {
+  hardeningAPI,
+  type HardeningJob
+} from '../api/hardening'
 
 import {
   assetsAPI,
@@ -408,6 +502,39 @@ import { useAuthStore } from '../stores/auth'
 import { getErrorMessage } from '../api/http'
 
 const auth = useAuthStore()
+const router = useRouter()
+
+const hardeningVisible = ref(false)
+const policiesVisible = ref(false)
+const selectedAsset = ref<Asset>()
+const hardeningStatuses = ref<Record<number, string>>({})
+const hardeningTimes = ref<Record<number, string>>({})
+
+const hardeningAsset = computed(() => {
+  const asset = selectedAsset.value
+  if (!asset) {
+    return {
+      id: 0,
+      name: '',
+      type: 'server',
+      host: ''
+    }
+  }
+
+  const group = typeof asset.metadata?.group === 'string'
+    ? asset.metadata.group
+    : asset.tags?.[0] || ''
+
+  return {
+    id: asset.id,
+    name: asset.name,
+    type: asset.type,
+    host: asset.host,
+    port: asset.port,
+    group_name: group,
+    metadata: asset.metadata
+  }
+})
 
 const loading = ref(false)
 const saving = ref(false)
@@ -532,11 +659,112 @@ async function loadAssets(): Promise<void> {
 
     items.value = Array.isArray(result.items) ? result.items : []
     total.value = result.total || 0
+    await loadHardeningStatuses()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
     loading.value = false
   }
+}
+
+function isWindowsAsset(asset: Asset): boolean {
+  const type = asset.type.toLowerCase()
+  const os = String(asset.metadata?.os || asset.metadata?.os_type || '').toLowerCase()
+  return type.includes('windows') || type.includes('rdp') || os === 'windows'
+}
+
+function isLinuxAsset(asset: Asset): boolean {
+  return ['server', 'cloud'].includes(asset.type) && !isWindowsAsset(asset)
+}
+
+function isRemoteAsset(asset: Asset): boolean {
+  return isLinuxAsset(asset) || isWindowsAsset(asset)
+}
+
+function isHardened(asset: Asset): boolean {
+  return hardeningStatuses.value[asset.id] === 'confirmed'
+}
+
+function hardeningBadgeLabel(asset: Asset): string {
+  const status = hardeningStatuses.value[asset.id] || ''
+  if (status === 'confirmed') return '已加固'
+  if (status === 'staging') return '加固中'
+  if (status === 'verifying') return '等待验证'
+  if (status === 'rolled_back') return '已回滚'
+  if (status === 'failed') return '加固失败'
+  if (!isRemoteAsset(asset)) return '不适用'
+  return '待首次加固'
+}
+
+function hardeningBadgeType(
+  asset: Asset
+): 'success' | 'warning' | 'danger' | 'info' {
+  const status = hardeningStatuses.value[asset.id] || ''
+  if (status === 'confirmed') return 'success'
+  if (status === 'staging' || status === 'verifying') return 'warning'
+  if (status === 'failed' || status === 'rolled_back') return 'danger'
+  return 'info'
+}
+
+function formatHardeningDate(value?: string): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('zh-CN')
+}
+
+async function loadHardeningStatuses(): Promise<void> {
+  if (!auth.hasPermission('hardening.read')) return
+
+  const remoteAssets = items.value.filter(isRemoteAsset)
+  await Promise.allSettled(
+    remoteAssets.map(async asset => {
+      const result = await hardeningAPI.jobs(asset.id, { page: 1, page_size: 1 })
+      const latest = result.items?.[0]
+      if (!latest) return
+      hardeningStatuses.value = {
+        ...hardeningStatuses.value,
+        [asset.id]: latest.status
+      }
+      hardeningTimes.value = {
+        ...hardeningTimes.value,
+        [asset.id]: latest.confirmed_at || latest.created_at
+      }
+    })
+  )
+}
+
+function openTerminal(asset: Asset): void {
+  void router.push(`/assets/${asset.id}/terminal`)
+}
+
+function openFiles(asset: Asset): void {
+  void router.push(`/assets/${asset.id}/files`)
+}
+
+function openRDP(asset: Asset, mode: string): void {
+  void router.push({
+    path: `/assets/${asset.id}/rdp`,
+    query: { relayMode: mode }
+  })
+}
+
+function openHardening(asset: Asset): void {
+  if (!auth.hasPermission('hardening.execute')) {
+    ElMessage.error('没有安全加固执行权限')
+    return
+  }
+
+  selectedAsset.value = asset
+  hardeningVisible.value = true
+}
+
+async function handleHardeningCompleted(job: HardeningJob): Promise<void> {
+  hardeningStatuses.value = {
+    ...hardeningStatuses.value,
+    [job.asset_id]: job.status
+  }
+  await loadAssets()
 }
 
 function resetFilters(): void {
@@ -833,9 +1061,27 @@ onMounted(() => {
   background: #f3edff;
 }
 
+.header-actions {
+  display: flex;
+  gap: 9px;
+}
+
+.hardening-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.hardening-status small {
+  color: #9ba5b4;
+  font-size: 11px;
+}
+
 .action-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 

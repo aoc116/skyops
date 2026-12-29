@@ -2,6 +2,14 @@
   <div class="app-page rdp-page">
     <div class="page-header">
       <div>
+        <el-button
+          text
+          type="primary"
+          @click="router.push('/assets')"
+        >
+          <el-icon><ArrowLeft /></el-icon>
+          返回资产管理
+        </el-button>
         <h1 class="page-title">Windows 远程桌面</h1>
         <p class="page-description">
           通过多地域加速中转节点建立安全 RDP 远程桌面连接
@@ -338,8 +346,10 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
-  shallowRef
+  shallowRef,
+  watch
 } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   VideoPlay,
@@ -725,11 +735,54 @@ function handleFullscreenChange(): void {
   fullscreen.value = Boolean(document.fullscreenElement)
 }
 
+const route = useRoute()
+const router = useRouter()
+
+const routeAssetID = computed<number | undefined>(() => {
+  const raw = String(route.params.id || route.query.assetId || '')
+
+  if (!/^[1-9]\d*$/.test(raw)) {
+    return undefined
+  }
+
+  const id = Number(raw)
+  return Number.isSafeInteger(id) ? id : undefined
+})
+
+function prepareRDPFromRoute(): void {
+  const id = routeAssetID.value
+  if (!id) return
+
+  assetID.value = id
+
+  const mode = String(route.query.relayMode || 'auto')
+  if (mode === 'auto' || mode === 'manual' || mode === 'default') {
+    relayMode.value = mode
+  }
+
+  if (mode === 'manual' && route.query.relayNodeID) {
+    const relayIDValue = Number(route.query.relayNodeID)
+    if (Number.isSafeInteger(relayIDValue) && relayIDValue > 0) {
+      relayID.value = relayIDValue
+    }
+  }
+}
+
+watch(
+  () => route.params.id,
+  () => {
+    disconnectRDP()
+    prepareRDPFromRoute()
+  }
+)
+
 onMounted(async () => {
   await Promise.all([
     loadAssets(),
     loadRelays()
   ])
+
+  prepareRDPFromRoute()
 
   document.addEventListener(
     'fullscreenchange',

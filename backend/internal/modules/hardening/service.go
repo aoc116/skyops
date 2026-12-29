@@ -974,15 +974,19 @@ func (s *Service) GenerateWindowsScript(
 	}
 
 	job.RemoteScriptHash = plan.ScriptHash
-	job.Status = models.HardeningPending
+	job.Status = models.HardeningVerifying
+	job.RollbackAvailable = true
+	job.StartedAt = timePointer(time.Now().UTC())
 	job.AppendStep("windows.script.generated", "success", "Windows 一次性加固脚本已生成，等待管理员执行", 0)
 	if err := s.repo.UpdateJob(ctx, job); err != nil {
 		return nil, err
 	}
 
+	script := "$EmbeddedPayload = '" + string(plan.Payload) + "'\n" + string(plan.Script)
+
 	response := &WindowsScriptResponse{
 		JobID:           job.ID,
-		Script:          string(plan.Script),
+		Script:          script,
 		ScriptHash:      plan.ScriptHash,
 		TargetPort:      targetPort,
 		WatchdogSeconds: watchdog,

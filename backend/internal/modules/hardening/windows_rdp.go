@@ -254,6 +254,10 @@ if (-not (Test-Path $Base)) {
 
 $PayloadLine = [Console]::In.ReadLine()
 
+if ([string]::IsNullOrWhiteSpace($PayloadLine) -and -not [string]::IsNullOrWhiteSpace($EmbeddedPayload)) {
+    $PayloadLine = $EmbeddedPayload
+}
+
 if ([string]::IsNullOrWhiteSpace($PayloadLine)) {
     throw 'Missing hardening payload'
 }

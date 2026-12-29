@@ -2,6 +2,14 @@
   <div class="app-page terminal-page">
     <div class="page-header">
       <div>
+        <el-button
+          text
+          type="primary"
+          @click="router.push('/assets')"
+        >
+          <el-icon><ArrowLeft /></el-icon>
+          返回资产管理
+        </el-button>
         <h1 class="page-title">SSH 远程终端</h1>
         <p class="page-description">
           通过加密 WebSocket 建立远程服务器交互式终端
@@ -160,8 +168,10 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
-  shallowRef
+  shallowRef,
+  watch
 } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   Terminal as XTerminal
@@ -536,10 +546,43 @@ async function loadAssets(): Promise<void> {
   }
 }
 
+const route = useRoute()
+const router = useRouter()
+
+const routeAssetID = computed<number | undefined>(() => {
+  const raw = String(route.params.id || route.query.assetId || '')
+
+  if (!/^[1-9]\d*$/.test(raw)) {
+    return undefined
+  }
+
+  const id = Number(raw)
+  return Number.isSafeInteger(id) ? id : undefined
+})
+
+function prepareTerminalFromRoute(): void {
+  if (!routeAssetID.value) return
+  selectedAssetID.value = routeAssetID.value
+}
+
+watch(
+  () => route.params.id,
+  value => {
+    if (!value) return
+
+    const id = Number(value)
+    if (!Number.isSafeInteger(id) || id <= 0) return
+
+    disconnectTerminal()
+    selectedAssetID.value = id
+  }
+)
+
 onMounted(async () => {
   disposed = false
 
   await loadAssets()
+  prepareTerminalFromRoute()
   await nextTick()
 
   initializeTerminal()

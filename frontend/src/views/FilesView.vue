@@ -2,6 +2,14 @@
   <div class="app-page files-page">
     <div class="page-header">
       <div>
+        <el-button
+          text
+          type="primary"
+          @click="router.push('/assets')"
+        >
+          <el-icon><ArrowLeft /></el-icon>
+          返回资产管理
+        </el-button>
         <h1 class="page-title">SFTP 文件管理</h1>
         <p class="page-description">
           远程浏览服务器文件，支持上传、下载和在线编辑
@@ -324,7 +332,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Folder,
@@ -737,8 +746,39 @@ async function deleteFile(row: SFTPEntry): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void loadServers()
+const route = useRoute()
+const router = useRouter()
+
+const routeAssetID = computed<number | undefined>(() => {
+  const raw = String(route.params.id || route.query.assetId || '')
+
+  if (!/^[1-9]\d*$/.test(raw)) {
+    return undefined
+  }
+
+  const id = Number(raw)
+  return Number.isSafeInteger(id) ? id : undefined
+})
+
+watch(
+  () => route.params.id,
+  async value => {
+    const id = Number(value)
+    if (!Number.isSafeInteger(id) || id <= 0) return
+
+    assetID.value = id
+    currentPath.value = '/'
+    await loadFiles()
+  }
+)
+
+onMounted(async () => {
+  await loadServers()
+
+  if (routeAssetID.value) {
+    assetID.value = routeAssetID.value
+    await loadFiles()
+  }
 })
 </script>
 
