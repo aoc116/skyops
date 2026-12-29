@@ -12,10 +12,13 @@ import (
 	assetmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/assets"
 	auditmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/audit"
 	authmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/auth"
+	cdnmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/cdn"
 	credentialmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/credentials"
 	panelmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/panels"
 	remotemodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/remote"
 
+	cdnprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/cdn"
+	skycdnprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/cdn/skycdn"
 	panelprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/panel"
 	btprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/panel/bt"
 	onepanelprovider "github.com/aoc116/xiagaoxiagmu/backend/internal/providers/panel/onepanel"
@@ -58,9 +61,7 @@ func NewServer(
 		return nil, errors.New("configuration and database are required")
 	}
 
-	masterKey, err := security.LoadMasterKey(
-		os.Getenv("MASTER_KEY"),
-	)
+	masterKey, err := security.LoadMasterKey(os.Getenv("MASTER_KEY"))
 	if err != nil {
 		return nil, fmt.Errorf("load MASTER_KEY: %w", err)
 	}
@@ -71,7 +72,6 @@ func NewServer(
 	}
 
 	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
-
 	if len(jwtSecret) < 32 {
 		return nil, errors.New("JWT_SECRET must contain at least 32 bytes")
 	}
@@ -131,7 +131,7 @@ func NewServer(
 		return nil, fmt.Errorf("initialize administrator: %w", err)
 	}
 
-	// SSH Provider Registry.
+	// Remote Gateway Registry.
 	remoteRegistry := remote.NewRegistry()
 
 	if err := remoteRegistry.Register(
@@ -189,6 +189,23 @@ func NewServer(
 		auditRepo,
 	)
 
+	// CDN Provider Registry.
+	cdnRegistry := cdnprovider.NewRegistry()
+
+	if err := cdnRegistry.Register(
+		"skycdn",
+		skycdnprovider.NewClient,
+	); err != nil {
+		return nil, fmt.Errorf("register SKYCDN provider: %w", err)
+	}
+
+	cdnService := cdnmodule.NewService(
+		assetService,
+		credentialService,
+		cdnRegistry,
+		auditRepo,
+	)
+
 	if cfg.App.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -220,6 +237,7 @@ func NewServer(
 		remotemodule.NewHandler(remoteService),
 		remotemodule.NewSFTPHandler(sftpService),
 		panelmodule.NewHandler(panelService),
+		cdnmodule.NewHandler(cdnService),
 		roleRepo,
 	)
 
@@ -230,8 +248,10 @@ func NewServer(
 
 	if appLogger != nil {
 		appLogger.Info(
-			"panel providers registered",
-			"providers", []string{"bt", "1panel"},
+			"providers registered",
+			"remote", []string{"ssh"},
+			"panels", []string{"bt", "1panel"},
+			"cdn", []string{"skycdn"},
 		)
 	}
 
@@ -267,7 +287,6 @@ func (s *Server) registerMiddleware(
 
 	s.engine.Use(func(c *gin.Context) {
 		requestID := c.GetHeader("X-Request-ID")
-
 		if requestID == "" {
 			requestID = uuid.NewString()
 		}
@@ -276,7 +295,6 @@ func (s *Server) registerMiddleware(
 		c.Header("X-Request-ID", requestID)
 
 		start := time.Now()
-
 		c.Next()
 
 		if s.logger != nil {
@@ -316,6 +334,7 @@ func (s *Server) registerRoutes(
 	remoteHandler *remotemodule.Handler,
 	sftpHandler *remotemodule.SFTPHandler,
 	panelHandler *panelmodule.Handler,
+	cdnHandler *cdnmodule.Handler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -337,7 +356,7 @@ func (s *Server) registerRoutes(
 		protected.GET("/auth/me", authHandler.Me)
 		protected.PUT("/auth/password", authHandler.ChangePassword)
 
-		// Assets.
+		// Asset read.
 		assetRead := protected.Group("/assets")
 		assetRead.Use(
 			security.RequirePermission(roleRepo, "assets.read"),
@@ -349,6 +368,7 @@ func (s *Server) registerRoutes(
 			assetRead.GET("/:id/health", assetHandler.Health)
 		}
 
+		// Asset write.
 		assetWrite := protected.Group("/assets")
 		assetWrite.Use(
 			security.RequirePermission(roleRepo, "assets.write"),
@@ -401,7 +421,7 @@ func (s *Server) registerRoutes(
 			auditRoutes.GET("/logs", auditHandler.List)
 		}
 
-		// Remote SSH.
+		// SSH command execution.
 		remoteExec := protected.Group("/remote")
 		remoteExec.Use(
 			security.RequirePermission(roleRepo, "remote.exec"),
@@ -410,6 +430,7 @@ func (s *Server) registerRoutes(
 			remoteExec.POST("/:asset_id/exec", remoteHandler.Exec)
 		}
 
+		// SSH terminal.
 		remoteTerminal := protected.Group("/remote")
 		remoteTerminal.Use(
 			security.RequirePermission(roleRepo, "remote.terminal"),
@@ -421,7 +442,7 @@ func (s *Server) registerRoutes(
 			)
 		}
 
-		// SFTP read operations.
+		// SFTP read.
 		remoteFileRead := protected.Group("/remote")
 		remoteFileRead.Use(
 			security.RequirePermission(roleRepo, "remote.files.read"),
@@ -432,7 +453,7 @@ func (s *Server) registerRoutes(
 			remoteFileRead.GET("/:asset_id/files/content", sftpHandler.ReadText)
 		}
 
-		// SFTP write operations.
+		// SFTP write.
 		remoteFileWrite := protected.Group("/remote")
 		remoteFileWrite.Use(
 			security.RequirePermission(roleRepo, "remote.files.write"),
@@ -445,7 +466,7 @@ func (s *Server) registerRoutes(
 			remoteFileWrite.DELETE("/:asset_id/files", sftpHandler.Delete)
 		}
 
-		// Third-party panel read operations.
+		// Panel read.
 		panelRead := protected.Group("/panels")
 		panelRead.Use(
 			security.RequirePermission(roleRepo, "panels.read"),
@@ -460,7 +481,7 @@ func (s *Server) registerRoutes(
 			panelRead.GET("/:asset_id/capabilities", panelHandler.Capabilities)
 		}
 
-		// Third-party panel write operations.
+		// Panel write.
 		panelWrite := protected.Group("/panels")
 		panelWrite.Use(
 			security.RequirePermission(roleRepo, "panels.write"),
@@ -468,28 +489,53 @@ func (s *Server) registerRoutes(
 		{
 			panelWrite.POST("/:asset_id/sites", panelHandler.CreateSite)
 			panelWrite.DELETE("/:asset_id/sites/:site_id", panelHandler.DeleteSite)
-
 			panelWrite.POST(
 				"/:asset_id/services/:name/restart",
 				panelHandler.RestartService,
 			)
-
 			panelWrite.POST(
 				"/:asset_id/containers/:container_id/:action",
 				panelHandler.ContainerAction,
 			)
 		}
+
+		// CDN read.
+		cdnRead := protected.Group("/cdn")
+		cdnRead.Use(
+			security.RequirePermission(roleRepo, "cdn.read"),
+		)
+		{
+			cdnRead.GET("/:asset_id/health", cdnHandler.Health)
+			cdnRead.GET("/:asset_id/capabilities", cdnHandler.Capabilities)
+			cdnRead.GET("/:asset_id/nodes", cdnHandler.Nodes)
+			cdnRead.GET("/:asset_id/domains", cdnHandler.Domains)
+			cdnRead.GET("/:asset_id/certs", cdnHandler.Certificates)
+			cdnRead.GET("/:asset_id/protection", cdnHandler.GetProtection)
+		}
+
+		// CDN write.
+		cdnWrite := protected.Group("/cdn")
+		cdnWrite.Use(
+			security.RequirePermission(roleRepo, "cdn.write"),
+		)
+		{
+			cdnWrite.POST("/:asset_id/domains", cdnHandler.CreateDomain)
+			cdnWrite.PUT("/:asset_id/domains/:domain_id", cdnHandler.UpdateDomain)
+			cdnWrite.DELETE("/:asset_id/domains/:domain_id", cdnHandler.DeleteDomain)
+
+			cdnWrite.POST("/:asset_id/cache/purge", cdnHandler.PurgeCache)
+			cdnWrite.POST("/:asset_id/cache/preheat", cdnHandler.PreheatCache)
+
+			cdnWrite.PUT("/:asset_id/protection", cdnHandler.UpdateProtection)
+		}
 	}
 
-	// WebSocket terminal uses one-time tickets.
+	// One-time-ticket WebSocket terminal.
 	s.engine.GET("/ws/terminal", remoteHandler.WebSocketTerminal)
 }
 
 func (s *Server) healthHandler(c *gin.Context) {
-	if err := database.Ping(
-		c.Request.Context(),
-		s.db,
-	); err != nil {
+	if err := database.Ping(c.Request.Context(), s.db); err != nil {
 		if s.logger != nil {
 			s.logger.Error(
 				"database health check failed",
