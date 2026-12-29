@@ -50,10 +50,7 @@ func run() error {
 
 	defer func() {
 		if err := database.Close(db); err != nil {
-			appLogger.Error(
-				"close database failed",
-				"error", err,
-			)
+			appLogger.Error("close database failed", "error", err)
 		}
 	}()
 
@@ -76,13 +73,16 @@ func run() error {
 
 	appLogger.Info("database migrations completed")
 
-	server := bootstrap.NewServer(
+	server, err := bootstrap.NewServer(
 		cfg,
 		db,
 		appLogger,
 		version,
 		commit,
 	)
+	if err != nil {
+		return fmt.Errorf("initialize application services: %w", err)
+	}
 
 	httpServer := server.HTTPServer()
 
@@ -115,7 +115,7 @@ func run() error {
 	select {
 	case err := <-serverErrors:
 		if err != nil {
-			return fmt.Errorf("http server failed: %w", err)
+			return fmt.Errorf("HTTP server failed: %w", err)
 		}
 
 		return nil
@@ -132,16 +132,10 @@ func run() error {
 	defer cancel()
 
 	if err := httpServer.Shutdown(shutdownContext); err != nil {
-		appLogger.Error(
-			"graceful shutdown failed",
-			"error", err,
-		)
+		appLogger.Error("graceful shutdown failed", "error", err)
 
 		if closeErr := httpServer.Close(); closeErr != nil {
-			appLogger.Error(
-				"force close http server failed",
-				"error", closeErr,
-			)
+			appLogger.Error("force close failed", "error", closeErr)
 		}
 
 		return fmt.Errorf("shutdown HTTP server: %w", err)
@@ -151,4 +145,3 @@ func run() error {
 
 	return nil
 }
-
