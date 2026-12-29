@@ -31,11 +31,11 @@ type AuditWriter interface {
 }
 
 type AuditRecord struct {
-	UserID       *int64
-	Username     string
-	Action       string
-	ResourceType string
-	ResourceID   string
+	UserID        *int64
+	Username      string
+	Action        string
+	ResourceType  string
+	ResourceID    string
 	RequestMethod string
 	RequestPath   string
 	SourceIP      string
@@ -169,6 +169,14 @@ func AuditMiddleware(
 		start := time.Now()
 
 		c.Next()
+
+		if c.Writer.Status() < 400 &&
+			strings.HasPrefix(
+				c.Request.URL.Path,
+				"/api/v1/remote/",
+			) {
+			return
+		}
 
 		status := c.Writer.Status()
 

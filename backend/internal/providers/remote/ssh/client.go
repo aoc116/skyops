@@ -15,6 +15,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/pkg/sftp"
+
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote"
 )
 
@@ -381,7 +383,21 @@ func (c *Client) OpenTerminal(
 func (c *Client) OpenSFTP(
 	ctx context.Context,
 ) (remote.SFTPClient, error) {
-	return nil, remote.ErrNotSupported
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	client, err := c.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	sftpClient, err := sftp.NewClient(client)
+	if err != nil {
+		return nil, fmt.Errorf("initialize SFTP client: %w", err)
+	}
+
+	return newSFTPClient(sftpClient), nil
 }
 
 func (c *Client) Close() error {

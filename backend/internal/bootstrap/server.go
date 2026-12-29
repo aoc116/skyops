@@ -150,6 +150,15 @@ func NewServer(
 		ticketManager,
 	)
 
+	sftpService := remotemodule.NewSFTPService(
+		remoteService,
+		remotemodule.SFTPConfig{
+			MaxUploadBytes:   remotemodule.DefaultMaxUploadBytes,
+			MaxTextBytes:     remotemodule.DefaultMaxTextBytes,
+			MaxDownloadBytes: remotemodule.DefaultMaxDownloadBytes,
+		},
+	)
+
 	if cfg.App.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -171,11 +180,6 @@ func NewServer(
 		ticketCleanupStop: ticketCleanupStop,
 	}
 
-	go ticketManager.RunCleanup(
-		ticketCleanupStop,
-		10*time.Second,
-	)
-
 	server.registerMiddleware(auditRepo)
 
 	server.registerRoutes(
@@ -184,7 +188,13 @@ func NewServer(
 		auditmodule.NewHandler(auditService),
 		assetmodule.NewHandler(assetService),
 		remotemodule.NewHandler(remoteService),
+		remotemodule.NewSFTPHandler(sftpService),
 		roleRepo,
+	)
+
+	go ticketManager.RunCleanup(
+		ticketCleanupStop,
+		10*time.Second,
 	)
 
 	return server, nil
@@ -202,6 +212,13 @@ func (s *Server) HTTPServer() *http.Server {
 		WriteTimeout:      0,
 		IdleTimeout:       s.config.Server.IdleTimeout,
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+}
+
+func (s *Server) Close() {
+	if s.ticketCleanupStop != nil {
+		close(s.ticketCleanupStop)
+		s.ticketCleanupStop = nil
 	}
 }
 
@@ -249,7 +266,10 @@ func (s *Server) registerMiddleware(
 	})
 
 	s.engine.Use(
-		security.AuditMiddleware(auditRepo, s.logger),
+		security.AuditMiddleware(
+			auditRepo,
+			s.logger,
+		),
 	)
 }
 
@@ -259,6 +279,7 @@ func (s *Server) registerRoutes(
 	auditHandler *auditmodule.Handler,
 	assetHandler *assetmodule.Handler,
 	remoteHandler *remotemodule.Handler,
+	sftpHandler *remotemodule.SFTPHandler,
 	roleRepo *repository.RoleRepository,
 ) {
 	api := s.engine.Group("/api/v1")
@@ -359,14 +380,71 @@ func (s *Server) registerRoutes(
 				remoteHandler.CreateTerminalTicket,
 			)
 		}
+
+		remoteFileRead := protected.Group("/remote")
+		remoteFileRead.Use(
+			security.RequirePermission(roleRepo, "remote.files.read"),
+		)
+		{
+			remoteFileRead.GET(
+				"/:asset_id/files",
+				sftpHandler.List,
+			)
+
+			remoteFileRead.GET(
+				"/:asset_id/files/download",
+				sftpHandler.Download,
+			)
+
+			remoteFileRead.GET(
+				"/:asset_id/files/content",
+				sftpHandler.ReadText,
+			)
+		}
+
+		remoteFileWrite := protected.Group("/remote")
+		remoteFileWrite.Use(
+			security.RequirePermission(roleRepo, "remote.files.write"),
+		)
+		{
+			remoteFileWrite.POST(
+				"/:asset_id/files/upload",
+				sftpHandler.Upload,
+			)
+
+			remoteFileWrite.PUT(
+				"/:asset_id/files/content",
+				sftpHandler.WriteText,
+			)
+
+			remoteFileWrite.POST(
+				"/:asset_id/files/mkdir",
+				sftpHandler.Mkdir,
+			)
+
+			remoteFileWrite.POST(
+				"/:asset_id/files/rename",
+				sftpHandler.Rename,
+			)
+
+			remoteFileWrite.DELETE(
+				"/:asset_id/files",
+				sftpHandler.Delete,
+			)
+		}
 	}
 
-	// WebSocket uses a short-lived one-time ticket instead of a long-lived JWT.
-	s.engine.GET("/ws/terminal", remoteHandler.WebSocketTerminal)
+	s.engine.GET(
+		"/ws/terminal",
+		remoteHandler.WebSocketTerminal,
+	)
 }
 
 func (s *Server) healthHandler(c *gin.Context) {
-	if err := database.Ping(c.Request.Context(), s.db); err != nil {
+	if err := database.Ping(
+		c.Request.Context(),
+		s.db,
+	); err != nil {
 		if s.logger != nil {
 			s.logger.Error(
 				"database health check failed",
@@ -375,7 +453,10 @@ func (s *Server) healthHandler(c *gin.Context) {
 			)
 		}
 
-		response.ServiceUnavailable(c, "database unavailable")
+		response.ServiceUnavailable(
+			c,
+			"database unavailable",
+		)
 		return
 	}
 
@@ -394,11 +475,4 @@ func (s *Server) versionHandler(c *gin.Context) {
 		"environment": s.config.App.Environment,
 		"go_version":  "1.23+",
 	})
-}
-
-func (s *Server) Close() {
-	if s.ticketCleanupStop != nil {
-		close(s.ticketCleanupStop)
-		s.ticketCleanupStop = nil
-	}
 }
