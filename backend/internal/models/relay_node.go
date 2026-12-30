@@ -36,7 +36,7 @@ type RelayNode struct {
 
 	TLSServerName string `gorm:"size:255;not null;default:''" json:"tls_server_name"`
 
-	TLSCAPEM string `gorm:"type:text;not null;default:''" json:"-"`
+	TLSCAPEM string `gorm:"column:tls_ca_pem;type:text;not null;default:''" json:"-"`
 
 	Status int16 `gorm:"not null;default:1" json:"status"`
 

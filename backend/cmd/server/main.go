@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -54,24 +55,28 @@ func run() error {
 		}
 	}()
 
-	migrationContext, migrationCancel := context.WithTimeout(
-		context.Background(),
-		2*time.Minute,
-	)
+	if autoMigrateEnabled() {
+		migrationContext, migrationCancel := context.WithTimeout(
+			context.Background(),
+			2*time.Minute,
+		)
 
-	err = database.Migrate(
-		migrationContext,
-		db,
-		cfg.Migration.Directory,
-	)
+		err = database.Migrate(
+			migrationContext,
+			db,
+			cfg.Migration.Directory,
+		)
 
-	migrationCancel()
+		migrationCancel()
 
-	if err != nil {
-		return fmt.Errorf("database migration failed: %w", err)
+		if err != nil {
+			return fmt.Errorf("database migration failed: %w", err)
+		}
+
+		appLogger.Info("database migrations completed")
+	} else {
+		appLogger.Info("database migrations skipped by configuration")
 	}
-
-	appLogger.Info("database migrations completed")
 
 	server, err := bootstrap.NewServer(
 		cfg,
@@ -146,4 +151,20 @@ func run() error {
 	appLogger.Info("application stopped successfully")
 
 	return nil
+}
+
+func autoMigrateEnabled() bool {
+	for _, key := range []string{"DATABASE_AUTO_MIGRATE", "DB_AUTO_MIGRATE", "AUTO_MIGRATE"} {
+		value, exists := os.LookupEnv(key)
+		if !exists {
+			continue
+		}
+
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+
+	return true
 }

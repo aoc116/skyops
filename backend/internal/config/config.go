@@ -177,6 +177,10 @@ func Load() (*Config, error) {
 	configPath := strings.TrimSpace(os.Getenv("CONFIG_FILE"))
 
 	if configPath == "" {
+		configPath = strings.TrimSpace(os.Getenv("CONFIG_PATH"))
+	}
+
+	if configPath == "" {
 		configPath = "configs/config.yaml"
 	}
 

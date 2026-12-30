@@ -1,0 +1,37 @@
+[Unit]
+Description=综合管理平台后端
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xiagaoxiagmu
+Group=xiagaoxiagmu
+WorkingDirectory=/var/lib/xiagaoxiagmu
+EnvironmentFile=/etc/xiagaoxiagmu/backend.env
+ExecStart=/opt/xiagaoxiagmu/current/server
+Restart=always
+RestartSec=3s
+TimeoutStartSec=90s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/xiagaoxiagmu
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
