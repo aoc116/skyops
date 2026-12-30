@@ -26,6 +26,7 @@ export interface HardeningPolicy {
   group_name: string
   description: string
   enabled: boolean
+  is_default?: boolean
   default_ssh_port: number
   default_rdp_port: number
   allowed_cidrs: string[]
@@ -141,12 +142,14 @@ export interface WindowsScriptResponse {
   watchdog_seconds: number
   expires_at: string
   instructions: string
+  confirm_token_expires_at?: string | null
 }
 
 export interface VerifyConfirmRequest {
   new_password?: string
   password_changed: boolean
   device_confirmed?: boolean
+  confirm_token?: string
 }
 
 export interface HardeningPageQuery {

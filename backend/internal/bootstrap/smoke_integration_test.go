@@ -192,8 +192,8 @@ func TestProductionSmoke(t *testing.T) {
 		t.Fatalf("second migration pass failed: %v", err)
 	}
 	var applied int64
-	if err := db.Table("schema_migrations").Count(&applied).Error; err != nil || applied < 11 {
-		t.Fatalf("expected at least eleven applied migrations, got %d", applied)
+	if err := db.Table("schema_migrations").Count(&applied).Error; err != nil || applied < 12 {
+		t.Fatalf("expected at least twelve applied migrations, got %d", applied)
 	}
 	// Keep the smoke HTTP flow free of background probes against documentation
 	// TEST-NET addresses. Monitor unit/integration tests cover enabled sweeps.
@@ -317,12 +317,20 @@ func TestProductionSmoke(t *testing.T) {
 		"address": "127.0.0.1", "port": 4822, "protocol_mode": "guacd_local",
 		"weight": 10, "priority": 10, "max_connections": 10,
 	}))
-	objectID(t, api.request(http.MethodPost, "/api/v1/hardening/policies", map[string]any{
+	policyID := objectID(t, api.request(http.MethodPost, "/api/v1/hardening/policies", map[string]any{
 		"name": "Smoke Policy", "scope": "global", "enabled": true,
 		"default_ssh_port": 22022, "default_rdp_port": 23389,
 		"allowed_cidrs":    []string{"192.0.2.0/24"},
 		"repair_ssh_login": false, "password_length": 24, "watchdog_timeout_seconds": 240,
 	}))
+	api.request(http.MethodPost, fmt.Sprintf("/api/v1/hardening/policies/%d/set-default", policyID), map[string]any{})
+	api.request(http.MethodPost, "/api/v1/hardening/jobs/latest-batch", map[string]any{
+		"asset_ids": []int64{linuxID, windowsID},
+	})
+	api.request(http.MethodPost, "/api/v1/assets/batch-import", map[string]any{
+		"text": "smoke-import,192.0.2.40,22,server", "dry_run": true,
+		"skip_duplicates": true, "auto_create_groups": false,
+	})
 	api.request(http.MethodDelete, fmt.Sprintf("/api/v1/asset-groups/%d", groupID), nil)
 	ungrouped := assetList(t, api.request(http.MethodGet,
 		"/api/v1/assets?group_id=ungrouped&page=1&page_size=50", nil))

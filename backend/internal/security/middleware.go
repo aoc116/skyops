@@ -181,6 +181,12 @@ func AuditMiddleware(
 
 		status := c.Writer.Status()
 
+		// Batch 15 writes its accepted mutations in the business transaction.
+		// Successful preview/latest-batch requests are reads, not mutations.
+		if status < 400 && c.GetBool("batch15_audit_handled") {
+			return
+		}
+
 		method := c.Request.Method
 
 		isMutation := method != http.MethodGet &&

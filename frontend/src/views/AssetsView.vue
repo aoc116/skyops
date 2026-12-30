@@ -20,6 +20,15 @@
         <el-button
           v-if="auth.hasPermission('assets.write')"
           type="primary"
+          plain
+          @click="batchImportOpen = true"
+        >
+          批量导入
+        </el-button>
+
+        <el-button
+          v-if="auth.hasPermission('assets.write')"
+          type="primary"
           :icon="Plus"
           @click="openCreate"
         >
@@ -734,6 +743,11 @@
       @changed="loadHardeningStatuses"
     />
 
+    <AssetBatchImportDialog
+      v-model="batchImportOpen"
+      @imported="refreshAfterImport"
+    />
+
     <el-dialog
       v-model="metricsVisible"
       :title="`${metricsAsset?.name || 'Linux 服务器'} · 系统指标`"
@@ -980,8 +994,9 @@ import {
 
 import HardeningDialog from '../components/HardeningDialog.vue'
 import HardeningPoliciesDrawer from '../components/HardeningPoliciesDrawer.vue'
+import AssetBatchImportDialog from '../components/AssetBatchImportDialog.vue'
+import { useLatestHardeningJobs } from '../composables/useLatestHardeningJobs'
 import {
-  hardeningAPI,
   type HardeningJob
 } from '../api/hardening'
 
@@ -1021,6 +1036,12 @@ const policiesVisible = ref(false)
 const selectedAsset = ref<Asset>()
 const hardeningStatuses = ref<Record<number, string>>({})
 const hardeningTimes = ref<Record<number, string>>({})
+const batchImportOpen = ref(false)
+const {
+  latestByAssetId,
+  loadLatest: loadBatchHardening,
+  invalidate: invalidateBatchHardening
+} = useLatestHardeningJobs()
 const metricsVisible = ref(false)
 const metricsAsset = ref<Asset>()
 const metricsDetail = ref<AssetLinuxMetrics>()
@@ -1190,6 +1211,7 @@ function healthType(status?: string): 'success' | 'danger' | 'info' {
 
 async function loadAssets(): Promise<void> {
   loading.value = true
+  invalidateBatchHardening()
 
   try {
     const result = await assetsAPI.list({
@@ -1258,24 +1280,24 @@ function formatHardeningDate(value?: string): string {
 }
 
 async function loadHardeningStatuses(): Promise<void> {
-  if (!auth.hasPermission('hardening.read')) return
+  if (!auth.hasPermission('hardening.read') || !auth.hasPermission('assets.read')) return
 
   const remoteAssets = items.value.filter(isRemoteAsset)
-  await Promise.allSettled(
-    remoteAssets.map(async asset => {
-      const result = await hardeningAPI.jobs(asset.id, { page: 1, page_size: 1 })
-      const latest = result.items?.[0]
-      if (!latest) return
-      hardeningStatuses.value = {
-        ...hardeningStatuses.value,
-        [asset.id]: latest.status
-      }
-      hardeningTimes.value = {
-        ...hardeningTimes.value,
-        [asset.id]: latest.confirmed_at || latest.created_at
-      }
-    })
-  )
+  await loadBatchHardening(remoteAssets.map(asset => asset.id))
+  const nextStatuses: Record<number, string> = {}
+  const nextTimes: Record<number, string> = {}
+  for (const asset of remoteAssets) {
+    const latest = latestByAssetId.value[asset.id]
+    if (!latest) continue
+    nextStatuses[asset.id] = latest.status
+    nextTimes[asset.id] = latest.updated_at || latest.created_at
+  }
+  hardeningStatuses.value = nextStatuses
+  hardeningTimes.value = nextTimes
+}
+
+async function refreshAfterImport(): Promise<void> {
+  await Promise.all([loadAssets(), loadGroups()])
 }
 
 function openTerminal(asset: Asset): void {

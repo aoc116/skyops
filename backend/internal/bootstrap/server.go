@@ -361,6 +361,8 @@ func NewServer(
 	}
 	server.monitorClose = monitorClose
 
+	server.attachBatch15(assetService, roleRepo)
+
 	return server, nil
 }
 

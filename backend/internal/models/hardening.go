@@ -32,6 +32,8 @@ type HardeningPolicy struct {
 
 	Enabled bool `gorm:"not null;default:true" json:"enabled"`
 
+	IsDefault bool `gorm:"not null;default:false" json:"is_default"`
+
 	DefaultSSHPort int `gorm:"not null;default:2222" json:"default_ssh_port"`
 	DefaultRDPPort int `gorm:"not null;default:3390" json:"default_rdp_port"`
 
