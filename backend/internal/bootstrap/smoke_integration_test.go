@@ -192,8 +192,13 @@ func TestProductionSmoke(t *testing.T) {
 		t.Fatalf("second migration pass failed: %v", err)
 	}
 	var applied int64
-	if err := db.Table("schema_migrations").Count(&applied).Error; err != nil || applied < 10 {
-		t.Fatalf("expected at least ten applied migrations, got %d", applied)
+	if err := db.Table("schema_migrations").Count(&applied).Error; err != nil || applied < 11 {
+		t.Fatalf("expected at least eleven applied migrations, got %d", applied)
+	}
+	// Keep the smoke HTTP flow free of background probes against documentation
+	// TEST-NET addresses. Monitor unit/integration tests cover enabled sweeps.
+	if err := db.Exec("UPDATE monitor_settings SET enabled=FALSE WHERE id=1").Error; err != nil {
+		t.Fatalf("disable monitor scheduler for smoke test: %v", err)
 	}
 
 	username := "smoke-admin"

@@ -52,6 +52,7 @@ type Server struct {
 
 	ticketCleanupStop    chan struct{}
 	rdpTicketCleanupStop chan struct{}
+	monitorClose         func()
 }
 
 func NewServer(
@@ -345,6 +346,21 @@ func NewServer(
 		)
 	}
 
+	monitorClose, err := server.attachMonitor(
+		context.Background(),
+		assetService,
+		func(ctx context.Context, id int64) error {
+			_, probeErr := relayService.Probe(ctx, id)
+			return probeErr
+		},
+		roleRepo,
+	)
+	if err != nil {
+		server.Close()
+		return nil, fmt.Errorf("start monitor scheduler: %w", err)
+	}
+	server.monitorClose = monitorClose
+
 	return server, nil
 }
 
@@ -364,6 +380,10 @@ func (s *Server) HTTPServer() *http.Server {
 }
 
 func (s *Server) Close() {
+	if s.monitorClose != nil {
+		s.monitorClose()
+		s.monitorClose = nil
+	}
 	if s.ticketCleanupStop != nil {
 		close(s.ticketCleanupStop)
 		s.ticketCleanupStop = nil

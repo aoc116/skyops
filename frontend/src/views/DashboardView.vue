@@ -1,729 +1,550 @@
-<template>
-  <div class="app-page dashboard-page">
-    <div class="page-header">
-      <div>
-        <h1 class="page-title">系统概览</h1>
-        <p class="page-description">
-          统一查看服务器、管理面板与 CDN 主控资产
-        </p>
-      </div>
-
-      <el-button
-        :loading="loading"
-        :icon="Refresh"
-        @click="loadDashboard"
-      >
-        刷新数据
-      </el-button>
-    </div>
-
-    <div class="welcome-card">
-      <div>
-        <div class="welcome-eyebrow">UNIFIED MANAGEMENT PLATFORM</div>
-        <h2>你好，{{ displayName }}</h2>
-        <p>欢迎使用综合管理平台，集中管理你的基础设施资源。</p>
-      </div>
-
-      <el-icon class="welcome-icon"><Monitor /></el-icon>
-    </div>
-
-    <el-row :gutter="16" class="statistics">
-      <el-col
-        v-for="item in statistics"
-        :key="item.label"
-        :xs="12"
-        :sm="12"
-        :md="6"
-      >
-        <el-card shadow="never" class="stat-card">
-          <div class="stat-content">
-            <div>
-              <span class="stat-label">{{ item.label }}</span>
-              <strong>{{ item.value }}</strong>
-              <span class="stat-description">{{ item.description }}</span>
-            </div>
-
-            <div class="stat-icon" :class="item.color">
-              <el-icon :size="22">
-                <component :is="item.icon" />
-              </el-icon>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-row :gutter="16" class="main-grid">
-      <el-col :xs="24" :lg="16">
-        <el-card shadow="never" class="content-card">
-          <template #header>
-            <div class="card-header">
-              <div>
-                <strong>最近添加的资产</strong>
-                <p>展示最近维护的基础设施资源</p>
-              </div>
-
-              <el-button
-                link
-                type="primary"
-                @click="router.push('/assets')"
-              >
-                查看全部
-                <el-icon><ArrowRight /></el-icon>
-              </el-button>
-            </div>
-          </template>
-
-          <el-table
-            v-loading="loading"
-            :data="recentAssets"
-            empty-text="暂无资产"
-            stripe
-          >
-            <el-table-column label="资产名称" min-width="180">
-              <template #default="{ row }">
-                <div class="asset-name">
-                  <span class="asset-dot" :class="assetDotClass(row as Asset)" />
-                  <div>
-                    <strong>{{ row.name }}</strong>
-                    <small>{{ row.code }}</small>
-                  </div>
-                </div>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="类型" width="125">
-              <template #default="{ row }">
-                <el-tag size="small" effect="plain">
-                  {{ assetTypeName(row.type) }}
-                </el-tag>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="地址" min-width="170">
-              <template #default="{ row }">
-                <span class="mono">{{ row.host }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="状态" width="105">
-              <template #default="{ row }">
-                <el-tag
-                  size="small"
-                  :type="healthTagType(row.last_health_status)"
-                >
-                  {{ healthName(row.last_health_status) }}
-                </el-tag>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="8">
-        <el-card shadow="never" class="content-card shortcut-card">
-          <template #header>
-            <strong>快捷入口</strong>
-          </template>
-
-          <div class="shortcut-list">
-            <button
-              v-for="item in shortcuts"
-              :key="item.path"
-              class="shortcut-item"
-              type="button"
-              @click="router.push(item.path)"
-            >
-              <div class="shortcut-icon" :class="item.color">
-                <el-icon :size="19">
-                  <component :is="item.icon" />
-                </el-icon>
-              </div>
-
-              <div class="shortcut-text">
-                <strong>{{ item.title }}</strong>
-                <span>{{ item.description }}</span>
-              </div>
-
-              <el-icon class="shortcut-arrow"><ArrowRight /></el-icon>
-            </button>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-card shadow="never" class="content-card module-card">
-      <template #header>
-        <div class="card-header">
-          <div>
-            <strong>管理模块</strong>
-            <p>根据当前账号权限显示可用功能</p>
-          </div>
-        </div>
-      </template>
-
-      <el-row :gutter="14">
-        <el-col
-          v-for="item in modules"
-          :key="item.path"
-          :xs="12"
-          :sm="8"
-          :md="6"
-        >
-          <button
-            class="module-item"
-            type="button"
-            @click="router.push(item.path)"
-          >
-            <el-icon :size="25">
-              <component :is="item.icon" />
-            </el-icon>
-            <strong>{{ item.title }}</strong>
-            <span>{{ item.description }}</span>
-          </button>
-        </el-col>
-      </el-row>
-    </el-card>
-
-    <div class="dashboard-footer">
-      <span>综合管理平台</span>
-      <span>数据来自当前已授权资产</span>
-    </div>
-  </div>
-</template>
-
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
-  Refresh,
-  Monitor,
-  Platform,
-  Key,
-  FolderOpened,
-  Connection,
-  Promotion,
-  Document,
-  ArrowRight,
-  DataBoard
-} from '@element-plus/icons-vue'
+  monitorApi, settingsInput,
+  type MonitorAlert, type MonitorOverview, type MonitorSettingsInput,
+  type ResourceRank,
+} from '../api/monitor'
 
-import { assetsAPI, type Asset } from '../api/modules'
-import { useAuthStore } from '../stores/auth'
-import { getErrorMessage } from '../api/http'
+type RankKey = 'cpu' | 'load' | 'memory' | 'disk' | 'bandwidth'
+type AlertFilter = 'all' | 'critical' | 'warning' | 'asset' | 'relay'
 
 const router = useRouter()
-const auth = useAuthStore()
-
+const overview = ref<MonitorOverview | null>(null)
 const loading = ref(false)
-const assets = ref<Asset[]>([])
+const starting = ref(false)
+const saving = ref(false)
+const drawer = ref(false)
+const form = ref<MonitorSettingsInput | null>(null)
+const errorMessage = ref('')
+const alertFilter = ref<AlertFilter>('all')
+const currentPage = ref(1)
+const pageSize = 8
+const rankTab = ref<RankKey>('cpu')
+const autoRefresh = ref(true)
+const refreshSeconds = 10
+let timer: ReturnType<typeof setInterval> | undefined
+let controller: AbortController | undefined
+let disposed = false
+let pendingRefresh = false
+let settingsReadID = 0
 
-const displayName = computed(
-  () => auth.user?.nickname || auth.user?.username || '管理员'
-)
-
-const serverCount = computed(
-  () => assets.value.filter(item =>
-    ['server', 'cloud'].includes(item.type)
-  ).length
-)
-
-const panelCount = computed(
-  () => assets.value.filter(item => item.type === 'panel').length
-)
-
-const cdnCount = computed(
-  () => assets.value.filter(item => item.type === 'cdn_master').length
-)
-
-const statistics = computed(() => [
-  {
-    label: '资产总数',
-    value: assets.value.length,
-    description: '已登记的全部资产',
-    icon: Platform,
-    color: 'blue'
-  },
-  {
-    label: '服务器',
-    value: serverCount.value,
-    description: '远程服务器资产',
-    icon: Monitor,
-    color: 'green'
-  },
-  {
-    label: '管理面板',
-    value: panelCount.value,
-    description: '宝塔与 1Panel',
-    icon: Connection,
-    color: 'orange'
-  },
-  {
-    label: 'CDN 主控',
-    value: cdnCount.value,
-    description: 'SKYCDN 管理资产',
-    icon: Promotion,
-    color: 'purple'
-  }
-])
-
-const recentAssets = computed(() =>
-  [...assets.value]
-    .sort((a, b) =>
-      String(b.created_at || '').localeCompare(String(a.created_at || ''))
-    )
-    .slice(0, 8)
-)
-
-const shortcuts = computed(() => [
-  {
-    title: '资产管理',
-    description: '查看与维护服务器',
-    path: '/assets',
-    icon: Platform,
-    color: 'blue',
-    permission: 'assets.read'
-  },
-  {
-    title: 'SSH 终端',
-    description: '远程执行服务器命令',
-    path: '/terminal',
-    icon: Monitor,
-    color: 'green',
-    permission: 'remote.terminal'
-  },
-  {
-    title: '文件管理',
-    description: '远程文件上传下载',
-    path: '/files',
-    icon: FolderOpened,
-    color: 'orange',
-    permission: 'remote.files.read'
-  },
-  {
-    title: '凭证保险库',
-    description: '管理加密访问凭证',
-    path: '/credentials',
-    icon: Key,
-    color: 'purple',
-    permission: 'credentials.use'
-  }
-].filter(item => auth.hasPermission(item.permission)))
-
-const modules = computed(() => [
-  {
-    title: '资产管理',
-    description: '服务器和资源',
-    path: '/assets',
-    icon: Platform,
-    permission: 'assets.read'
-  },
-  {
-    title: '凭证保险库',
-    description: '访问凭证管理',
-    path: '/credentials',
-    icon: Key,
-    permission: 'credentials.use'
-  },
-  {
-    title: 'SSH 终端',
-    description: '远程终端操作',
-    path: '/terminal',
-    icon: Monitor,
-    permission: 'remote.terminal'
-  },
-  {
-    title: 'SFTP 文件',
-    description: '远程文件管理',
-    path: '/files',
-    icon: FolderOpened,
-    permission: 'remote.files.read'
-  },
-  {
-    title: '第三方面板',
-    description: '宝塔与 1Panel',
-    path: '/panels',
-    icon: Connection,
-    permission: 'panels.read'
-  },
-  {
-    title: 'CDN 管理',
-    description: 'SKYCDN 管理',
-    path: '/cdn',
-    icon: Promotion,
-    permission: 'cdn.read'
-  },
-  {
-    title: '操作审计',
-    description: '系统操作记录',
-    path: '/audit',
-    icon: Document,
-    permission: 'audit.read'
-  }
-].filter(item => auth.hasPermission(item.permission)))
-
-function assetTypeName(type: string): string {
-  const map: Record<string, string> = {
-    server: '服务器',
-    cloud: '云服务器',
-    panel: '管理面板',
-    cdn_master: 'CDN 主控',
-    cdn_node: 'CDN 节点'
-  }
-
-  return map[type] || type
+const runtime = computed(() => overview.value?.runtime)
+const busy = computed(() => Boolean(runtime.value?.running) || starting.value)
+const canManage = computed(() => Boolean(overview.value?.can_manage))
+const rankData = computed<ResourceRank[]>(() => overview.value?.top[rankTab.value] ?? [])
+const allAlerts = computed(() => overview.value?.alerts ?? [])
+const filteredAlerts = computed(() => {
+  const kind = alertFilter.value
+  if (kind === 'all') return allAlerts.value
+  if (kind === 'asset' || kind === 'relay') return allAlerts.value.filter(item => item.resource_type === kind)
+  return allAlerts.value.filter(item => item.severity === kind)
+})
+const pageAlerts = computed(() => filteredAlerts.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const progress = computed(() => {
+  const value = runtime.value
+  if (!value?.total) return 0
+  return Math.min(100, Math.round(value.done / value.total * 100))
+})
+const criticalCount = computed(() => allAlerts.value.filter(a => a.severity === 'critical').length)
+const best = computed(() => overview.value?.relays.best)
+const rankTitle: Record<RankKey, string> = {
+  cpu: 'CPU 使用率', load: '每核 1 分钟负载', memory: '内存使用率',
+  disk: '硬盘使用率', bandwidth: '上下行合计速率',
 }
 
-function healthName(status?: string): string {
-  if (status === 'healthy' || status === 'online') {
-    return '正常'
-  }
+watch(alertFilter, () => { currentPage.value = 1 })
+watch(() => filteredAlerts.value.length, count => {
+  const maxPage = Math.max(1, Math.ceil(count / pageSize))
+  if (currentPage.value > maxPage) currentPage.value = maxPage
+})
 
-  if (status === 'unhealthy' || status === 'offline') {
-    return '异常'
-  }
-
-  return '未知'
+function formatTime(value?: string | null): string {
+  if (!value) return '尚未巡检'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-function healthTagType(
-  status?: string
-): 'success' | 'danger' | 'info' {
-  if (status === 'healthy' || status === 'online') {
-    return 'success'
-  }
-
-  if (status === 'unhealthy' || status === 'offline') {
-    return 'danger'
-  }
-
-  return 'info'
+function fmt(value?: number | null, digits = 1): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—'
 }
 
-function assetDotClass(asset: Asset): string {
-  if (asset.last_health_status === 'healthy') {
-    return 'dot-online'
-  }
-
-  if (asset.last_health_status === 'unhealthy') {
-    return 'dot-offline'
-  }
-
-  return 'dot-unknown'
+function sumLabel(a: number, total: number): string {
+  return total > 0 ? `${a} / ${total}` : '0 / 0'
 }
 
-async function loadDashboard(): Promise<void> {
+function readableError(error: unknown): string {
+  const item = error as { response?: { status?: number }; message?: string }
+  if (item?.response?.status === 403) return '当前账号未获资产及中转节点监控读取权限。'
+  if (item?.response?.status === 401) return '登录状态已失效，请重新登录。'
+  return '监控数据暂时无法读取，请检查后端服务或稍后重试。'
+}
+
+async function refresh(force = false): Promise<void> {
+  if (disposed) return
+  if (loading.value) {
+    if (force) pendingRefresh = true
+    return
+  }
   loading.value = true
-
+  controller = new AbortController()
   try {
-    const result = await assetsAPI.list({
-      page: 1,
-      page_size: 100
-    })
-
-    assets.value = Array.isArray(result.items)
-      ? result.items
-      : []
+    const data = await monitorApi.overview(controller.signal)
+    if (!disposed) {
+      overview.value = data
+      errorMessage.value = ''
+    }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (!disposed) {
+      errorMessage.value = readableError(error)
+      const status = (error as { response?: { status?: number } })?.response?.status
+      if (status === 401 || status === 403) autoRefresh.value = false
+    }
   } finally {
+    controller = undefined
     loading.value = false
+    if (pendingRefresh && !disposed) {
+      pendingRefresh = false
+      void refresh()
+    }
   }
 }
 
+function configureTimer(): void {
+  if (timer !== undefined) clearInterval(timer)
+  timer = undefined
+  if (!autoRefresh.value || disposed) return
+  timer = setInterval(() => {
+    if (!document.hidden) void refresh()
+  }, refreshSeconds * 1000)
+}
+
+function onVisibility(): void {
+  if (!document.hidden && autoRefresh.value) void refresh()
+}
+
+async function sweep(): Promise<void> {
+  if (!canManage.value || busy.value) return
+  starting.value = true
+  try {
+    const result = await monitorApi.sweepNow()
+    if (disposed) return
+    if (overview.value) overview.value = { ...overview.value, runtime: result }
+    ElMessage.success('已启动巡检，后台正在处理')
+    await refresh(true)
+  } catch (error) {
+    if (!disposed) {
+      const status = (error as { response?: { status?: number } })?.response?.status
+      if (status === 409) ElMessage.info('已有巡检正在执行')
+      else ElMessage.error('启动巡检失败')
+      await refresh(true)
+    }
+  } finally {
+    starting.value = false
+  }
+}
+
+async function openSettings(): Promise<void> {
+  if (!overview.value || !canManage.value) return
+  const initial = settingsInput(overview.value.settings)
+  const initialJSON = JSON.stringify(initial)
+  const readID = ++settingsReadID
+  form.value = initial
+  drawer.value = true
+  try {
+    const config = await monitorApi.settings()
+    if (!disposed && drawer.value && !saving.value && readID === settingsReadID) {
+      // Avoid overwriting a form the user has already edited while loading.
+      if (form.value && JSON.stringify(form.value) === initialJSON) {
+        form.value = settingsInput(config)
+      }
+    }
+  } catch {
+    // Last successful overview already carries a complete settings snapshot.
+    if (!disposed) ElMessage.warning('使用最近一次读取的巡检配置，请确认后保存')
+  }
+}
+
+function validateSettings(s: MonitorSettingsInput): boolean {
+  const validNumber = (value: number, min: number, max: number): boolean =>
+    Number.isFinite(value) && value >= min && value <= max
+  return Number.isInteger(s.asset_probe_interval_sec) && validNumber(s.asset_probe_interval_sec, 15, 86400)
+    && Number.isInteger(s.relay_probe_interval_sec) && validNumber(s.relay_probe_interval_sec, 15, 86400)
+    && Number.isInteger(s.max_concurrency) && validNumber(s.max_concurrency, 1, 32)
+    && validNumber(s.cpu_alert_threshold, 0.01, 100)
+    && validNumber(s.mem_alert_threshold, 0.01, 100)
+    && validNumber(s.disk_alert_threshold, 0.01, 100)
+    && validNumber(s.load_alert_multiplier, 0.1, 64)
+    && Number.isInteger(s.relay_latency_alert_ms) && validNumber(s.relay_latency_alert_ms, 1, 60000)
+}
+
+async function saveSettings(): Promise<void> {
+  if (!form.value || saving.value || !canManage.value) return
+  if (!validateSettings(form.value)) {
+    ElMessage.warning('请检查巡检周期、并发及阈值范围')
+    return
+  }
+  saving.value = true
+  try {
+    const saved = await monitorApi.updateSettings({ ...form.value })
+    if (disposed) return
+    if (overview.value) overview.value = { ...overview.value, settings: saved }
+    drawer.value = false
+    ElMessage.success('巡检配置已保存，无需重启')
+    await refresh(true)
+  } catch {
+    if (!disposed) ElMessage.error('巡检配置保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+function assetRoute(id: number): void {
+  void router.push({ path: '/assets', query: { assetId: String(id) } })
+}
+
+function openResource(alert: MonitorAlert): void {
+  if (alert.resource_type === 'relay') {
+    void router.push({ path: '/relays' })
+    return
+  }
+  assetRoute(alert.resource_id)
+}
+
+function openRemote(alert: MonitorAlert): void {
+  if (alert.resource_type !== 'asset') return
+  if (alert.platform === 'linux') {
+    void router.push({ path: `/assets/${alert.resource_id}/terminal` })
+  } else if (alert.platform === 'windows') {
+    void router.push({ path: `/assets/${alert.resource_id}/rdp` })
+  } else {
+    assetRoute(alert.resource_id)
+  }
+}
+
+function alertValue(item: MonitorAlert): string {
+  if (item.value === undefined || item.threshold === undefined) return '—'
+  const unit = item.kind === 'relay_latency_high' ? ' ms' : item.kind === 'load_high' ? ' / 核' : '%'
+  return `${fmt(item.value)}${unit} / ${fmt(item.threshold)}${unit}`
+}
+
+function rankValue(row: ResourceRank): string {
+  if (rankTab.value === 'load') return `${fmt(row.value, 2)} / 核`
+  if (rankTab.value === 'bandwidth') return `${fmt(row.value, 2)} Mbps`
+  return `${fmt(row.value)}%`
+}
+
+function rankBar(row: ResourceRank): number {
+  if (rankTab.value === 'load' || rankTab.value === 'bandwidth') {
+    const max = rankData.value[0]?.value ?? 0
+    return max > 0 ? Math.max(0, Math.min(100, row.value / max * 100)) : 0
+  }
+  return Math.max(0, Math.min(100, row.value))
+}
+
+function rankDetail(row: ResourceRank): string {
+  if (rankTab.value === 'bandwidth') return `↓ ${fmt(row.net_rx_mbps, 2)} / ↑ ${fmt(row.net_tx_mbps, 2)} Mbps`
+  if (rankTab.value === 'load') return `负载 ${fmt(row.load_1m, 2)} · ${fmt(row.cpu_cores, 0)} 核`
+  if (rankTab.value === 'disk' && row.disk_total_gb !== undefined) return `总容量 ${fmt(row.disk_total_gb)} GB`
+  return row.group_name || '未分组'
+}
+
+watch(autoRefresh, configureTimer)
 onMounted(() => {
-  void loadDashboard()
+  void refresh()
+  configureTimer()
+  document.addEventListener('visibilitychange', onVisibility)
+})
+onBeforeUnmount(() => {
+  disposed = true
+  if (timer !== undefined) clearInterval(timer)
+  controller?.abort()
+  document.removeEventListener('visibilitychange', onVisibility)
 })
 </script>
 
+<template>
+  <div class="monitor-page">
+    <header class="page-header">
+      <div>
+        <h1>实时监控</h1>
+        <p class="subheading">资产健康、资源负载与中转加速节点</p>
+      </div>
+      <div class="header-actions">
+        <span class="refresh-label">自动刷新（{{ refreshSeconds }} 秒）</span>
+        <el-switch v-model="autoRefresh" aria-label="自动刷新" />
+        <el-button :loading="loading" @click="refresh(true)">刷新数据</el-button>
+        <el-button v-if="canManage" @click="openSettings">巡检与告警设置</el-button>
+        <el-button v-if="canManage" type="primary" :loading="busy" @click="sweep">
+          {{ busy ? '巡检中' : '立即全量巡检' }}
+        </el-button>
+      </div>
+    </header>
+
+    <el-alert
+      v-if="errorMessage" :title="errorMessage" type="error"
+      :closable="false" show-icon class="notice"
+    />
+    <el-skeleton v-if="!overview && loading" :rows="7" animated />
+    <el-empty v-else-if="!overview" description="暂时没有可用的监控数据">
+      <el-button @click="refresh(true)">重新加载</el-button>
+    </el-empty>
+
+    <template v-if="overview">
+      <div class="run-banner" :class="{ active: runtime?.running }">
+        <div class="run-info">
+          <span class="state-dot" :class="runtime?.running ? 'blue' : overview.settings.enabled ? 'green' : 'gray'" />
+          <strong>{{ runtime?.running ? (runtime.manual ? '手动巡检进行中' : '后台巡检进行中') : overview.settings.enabled ? '定时巡检已启用' : '定时巡检已暂停' }}</strong>
+          <span v-if="runtime?.running && runtime.total > 0" class="muted">已完成 {{ runtime.done }} / {{ runtime.total }}，异常 {{ runtime.failed }}</span>
+          <span v-else-if="!runtime?.running" class="muted">资产 {{ overview.settings.asset_probe_interval_sec }}s · 中转 {{ overview.settings.relay_probe_interval_sec }}s · 并发 {{ overview.settings.max_concurrency }}</span>
+        </div>
+        <el-progress v-if="runtime?.running && runtime.total > 0" :percentage="progress" class="sweep-progress" />
+        <span v-else class="timestamp">数据更新：{{ formatTime(overview.generated_at) }}</span>
+      </div>
+
+      <section class="stat-grid" aria-label="核心状态">
+        <article class="stat-card">
+          <span class="stat-label"><span class="state-dot green" />在线资产</span>
+          <div class="stat-number online">{{ overview.assets.online }}<small> / {{ overview.assets.total }}</small></div>
+          <div class="stat-foot">仅统计启用资产</div>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label"><span class="state-dot red" />离线资产</span>
+          <div class="stat-number offline">{{ overview.assets.offline }}</div>
+          <div class="stat-foot">未知 {{ overview.assets.unknown }} · 未采样/过期 {{ overview.assets.stale }}</div>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label"><span class="state-dot amber" />活跃告警</span>
+          <div class="stat-number warning">{{ overview.alert_count }}</div>
+          <div class="stat-foot">严重 {{ criticalCount }} · 提示 {{ overview.alert_count - criticalCount }}</div>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label"><span class="state-dot blue" />中转节点在线率</span>
+          <div class="stat-number">{{ fmt(overview.relays.online_rate) }}<small> %</small></div>
+          <div class="stat-foot">{{ sumLabel(overview.relays.online, overview.relays.total) }} 在线 · 离线 {{ overview.relays.offline }}</div>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">当前最低 RTT</span>
+          <div class="stat-number">{{ best ? fmt(best.latency_ms, 0) : '—' }}<small v-if="best"> ms</small></div>
+          <div class="stat-foot">{{ best ? (best.region ? best.name + ' · ' + best.region : best.name) : '暂无有效测速' }}</div>
+        </article>
+      </section>
+
+      <section class="time-grid">
+        <article class="time-card">
+          <span>最近资产全量巡检</span><strong>{{ formatTime(overview.settings.last_asset_sweep_at) }}</strong>
+        </article>
+        <article class="time-card">
+          <span>最近中转全量巡检</span><strong>{{ formatTime(overview.settings.last_relay_sweep_at) }}</strong>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <div><h2>实时异常告警</h2><p>基于最近探测结果与当前阈值计算，过期状态会单独标记。</p></div>
+          <el-select v-model="alertFilter" class="alert-filter" aria-label="告警筛选">
+            <el-option label="全部告警" value="all" />
+            <el-option label="严重告警" value="critical" />
+            <el-option label="提示告警" value="warning" />
+            <el-option label="资产告警" value="asset" />
+            <el-option label="中转告警" value="relay" />
+          </el-select>
+        </div>
+        <el-table :data="pageAlerts" row-key="id" empty-text="暂无匹配的异常告警" style="width: 100%">
+          <el-table-column label="级别" width="112">
+            <template #default="{ row }">
+              <el-tag :type="row.severity === 'critical' ? 'danger' : 'warning'" effect="light">{{ row.severity === 'critical' ? '严重' : '提示' }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="对象" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div class="object-name">{{ row.resource_name }}</div>
+              <span class="muted">{{ row.resource_type === 'relay' ? '中转节点' : row.platform === 'linux' ? 'Linux' : row.platform === 'windows' ? 'Windows' : '资产' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="异常" min-width="215">
+            <template #default="{ row }">
+              <span>{{ row.message }}</span>
+              <el-tag v-if="row.stale" type="info" size="small" class="stale-tag">历史状态</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="当前值 / 阈值" min-width="145">
+            <template #default="{ row }">{{ alertValue(row as MonitorAlert) }}</template>
+          </el-table-column>
+          <el-table-column label="观测时间" min-width="175">
+            <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" min-width="178">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openResource(row as MonitorAlert)">{{ row.resource_type === 'relay' ? '中转管理' : '资产管理' }}</el-button>
+              <el-button v-if="row.resource_type === 'asset' && row.platform !== 'other'" link type="primary" @click="openRemote(row as MonitorAlert)">
+                {{ row.platform === 'linux' ? 'SSH' : 'RDP' }}
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="filteredAlerts.length > pageSize" class="pagination">
+          <el-pagination v-model:current-page="currentPage" :page-size="pageSize" :total="filteredAlerts.length" layout="prev, pager, next, total" background />
+        </div>
+      </section>
+
+      <section class="lower-grid">
+        <article class="panel rank-panel">
+          <div class="panel-title">
+            <div><h2>Linux 资源 Top 5</h2><p>仅统计在线且指标有效的 Linux 资产（{{ overview.top.linux_fresh_count }} / {{ overview.top.linux_total_count }}）</p></div>
+          </div>
+          <el-tabs v-model="rankTab">
+            <el-tab-pane label="CPU" name="cpu" />
+            <el-tab-pane label="负载" name="load" />
+            <el-tab-pane label="内存" name="memory" />
+            <el-tab-pane label="硬盘" name="disk" />
+            <el-tab-pane label="带宽" name="bandwidth" />
+          </el-tabs>
+          <el-empty v-if="rankData.length === 0" description="暂无有效 Linux 指标" :image-size="72" />
+          <div v-else class="rank-list">
+            <div class="rank-caption">{{ rankTitle[rankTab] }}</div>
+            <div v-for="row in rankData" :key="row.asset_id" class="rank-row">
+              <div class="rank-line">
+                <button class="rank-name" type="button" @click="assetRoute(row.asset_id)">{{ row.name }}</button>
+                <strong>{{ rankValue(row) }}</strong>
+              </div>
+              <div class="rank-track"><div class="rank-fill" :style="{ width: rankBar(row) + '%' }" /></div>
+              <div class="rank-meta"><span>{{ rankDetail(row) }}</span><span>{{ formatTime(row.collected_at) }}</span></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel groups-panel">
+          <div class="panel-title">
+            <div><h2>资产分组健康</h2><p>在线、离线与未知状态按启用资产聚合</p></div>
+            <el-button link type="primary" @click="router.push('/assets')">资产管理</el-button>
+          </div>
+          <el-table :data="overview.groups" empty-text="暂无分组" style="width: 100%">
+            <el-table-column label="分组" min-width="118" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="group-name"><span class="group-dot" :style="{ backgroundColor: row.color || '#94a3b8' }" />{{ row.name }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="total" label="总数" width="67" align="right" />
+            <el-table-column label="在线" width="67" align="right">
+              <template #default="{ row }"><span class="online">{{ row.online }}</span></template>
+            </el-table-column>
+            <el-table-column label="离线" width="67" align="right">
+              <template #default="{ row }"><span class="offline">{{ row.offline }}</span></template>
+            </el-table-column>
+            <el-table-column prop="unknown" label="未知" width="67" align="right" />
+          </el-table>
+        </article>
+      </section>
+    </template>
+
+    <el-drawer v-model="drawer" title="巡检与告警设置" size="min(540px, 100%)" :close-on-click-modal="!saving" :show-close="!saving">
+      <el-form v-if="form" label-position="top" :disabled="saving">
+        <div class="drawer-section">
+          <h3>定时巡检</h3>
+          <el-form-item label="启用后台定时巡检">
+            <el-switch v-model="form.enabled" />
+            <span class="form-hint">关闭后停止自动巡检，仍可手动触发全量巡检。</span>
+          </el-form-item>
+          <div class="form-grid">
+            <el-form-item label="资产巡检周期（秒）">
+              <el-input-number v-model="form.asset_probe_interval_sec" :min="15" :max="86400" :step="15" :precision="0" controls-position="right" />
+            </el-form-item>
+            <el-form-item label="中转巡检周期（秒）">
+              <el-input-number v-model="form.relay_probe_interval_sec" :min="15" :max="86400" :step="15" :precision="0" controls-position="right" />
+            </el-form-item>
+            <el-form-item label="全局最大并发（1–32）">
+              <el-input-number v-model="form.max_concurrency" :min="1" :max="32" :precision="0" controls-position="right" />
+            </el-form-item>
+          </div>
+          <p class="form-hint">资产和中转节点共用并发额度；并发变更在下一次巡检开始时生效。</p>
+        </div>
+        <div class="drawer-section">
+          <h3>告警阈值</h3>
+          <div class="form-grid">
+            <el-form-item label="Linux CPU 使用率（%）">
+              <el-input-number v-model="form.cpu_alert_threshold" :min="0.01" :max="100" :precision="2" controls-position="right" />
+            </el-form-item>
+            <el-form-item label="Linux 内存使用率（%）">
+              <el-input-number v-model="form.mem_alert_threshold" :min="0.01" :max="100" :precision="2" controls-position="right" />
+            </el-form-item>
+            <el-form-item label="Linux 硬盘使用率（%）">
+              <el-input-number v-model="form.disk_alert_threshold" :min="0.01" :max="100" :precision="2" controls-position="right" />
+            </el-form-item>
+            <el-form-item label="每核负载倍数">
+              <el-input-number v-model="form.load_alert_multiplier" :min="0.1" :max="64" :step="0.1" :precision="2" controls-position="right" />
+            </el-form-item>
+            <el-form-item label="中转节点 RTT（毫秒）">
+              <el-input-number v-model="form.relay_latency_alert_ms" :min="1" :max="60000" :step="50" :precision="0" controls-position="right" />
+            </el-form-item>
+          </div>
+          <p class="form-hint">阈值达到或超过时告警。Windows 只进行端口和 RTT 探测，不统计 Linux 系统指标。</p>
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="saving" @click="drawer = false">取消</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!form" @click="saveSettings">保存配置</el-button>
+      </template>
+    </el-drawer>
+  </div>
+</template>
+
 <style scoped>
-.dashboard-page {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.welcome-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 156px;
-  padding: 28px 32px;
-  overflow: hidden;
-  border-radius: 11px;
-  color: #fff;
-  background: linear-gradient(105deg, #24457d, #3867ed);
-}
-
-.welcome-eyebrow {
-  margin-bottom: 13px;
-  color: rgba(255, 255, 255, 0.68);
-  font-size: 10px;
-  letter-spacing: 1.4px;
-}
-
-.welcome-card h2 {
-  margin: 0 0 10px;
-  font-size: 24px;
-}
-
-.welcome-card p {
-  margin: 0;
-  color: rgba(255, 255, 255, 0.75);
-  font-size: 13px;
-}
-
-.welcome-icon {
-  margin-right: 32px;
-  color: rgba(255, 255, 255, 0.2);
-  font-size: 90px;
-}
-
-.statistics {
-  row-gap: 14px;
-}
-
-.stat-card {
-  height: 120px;
-  border-color: #e9edf4;
-  border-radius: 9px;
-}
-
-.stat-content {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.stat-content > div:first-child {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.stat-label {
-  color: #8995a8;
-  font-size: 12px;
-}
-
-.stat-content strong {
-  color: #202c40;
-  font-size: 27px;
-}
-
-.stat-description {
-  color: #a6afbd;
-  font-size: 10px;
-}
-
-.stat-icon {
-  display: grid;
-  width: 43px;
-  height: 43px;
-  place-items: center;
-  border-radius: 10px;
-}
-
-.stat-icon.blue,
-.shortcut-icon.blue {
-  color: #3867ed;
-  background: #edf2ff;
-}
-
-.stat-icon.green,
-.shortcut-icon.green {
-  color: #20a36a;
-  background: #e9f8f0;
-}
-
-.stat-icon.orange,
-.shortcut-icon.orange {
-  color: #e99a39;
-  background: #fff5e7;
-}
-
-.stat-icon.purple,
-.shortcut-icon.purple {
-  color: #8c63dc;
-  background: #f3edff;
-}
-
-.main-grid {
-  row-gap: 16px;
-}
-
-.content-card {
-  height: 100%;
-  border-color: #e9edf4;
-  border-radius: 9px;
-}
-
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.card-header strong {
-  color: #344054;
-  font-size: 14px;
-}
-
-.card-header p {
-  margin: 6px 0 0;
-  color: #a0a9b7;
-  font-size: 11px;
-}
-
-.asset-name {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.asset-name > div {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.asset-name strong {
-  font-size: 12px;
-}
-
-.asset-name small {
-  color: #9aa4b3;
-  font-size: 10px;
-}
-
-.asset-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.dot-online {
-  background: #24b47e;
-}
-
-.dot-offline {
-  background: #e05252;
-}
-
-.dot-unknown {
-  background: #a0a8b5;
-}
-
-.shortcut-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.shortcut-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 0;
-  border: 0;
-  border-bottom: 1px solid #f0f2f6;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.shortcut-item:last-child {
-  border-bottom: 0;
-}
-
-.shortcut-icon {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  place-items: center;
-  border-radius: 8px;
-}
-
-.shortcut-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.shortcut-text strong {
-  color: #344054;
-  font-size: 12px;
-}
-
-.shortcut-text span {
-  color: #a0a9b7;
-  font-size: 10px;
-}
-
-.shortcut-arrow {
-  color: #b2bbc8;
-}
-
-.module-card {
-  margin-top: 0;
-}
-
-.module-item {
-  display: flex;
-  width: 100%;
-  min-height: 120px;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 9px;
-  margin-bottom: 12px;
-  padding: 16px;
-  border: 1px solid #edf0f5;
-  border-radius: 8px;
-  background: #fff;
-  color: #3867ed;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-}
-
-.module-item:hover {
-  border-color: #9eb5ff;
-  background: #f8faff;
-}
-
-.module-item strong {
-  color: #344054;
-  font-size: 12px;
-}
-
-.module-item span {
-  color: #9aa4b3;
-  font-size: 10px;
-}
-
-.dashboard-footer {
-  display: flex;
-  justify-content: space-between;
-  color: #a2aab7;
-  font-size: 10px;
-}
-
-@media (max-width: 768px) {
-  .welcome-card {
-    padding: 22px;
-  }
-
-  .welcome-icon {
-    display: none;
-  }
-
-  .dashboard-footer {
-    flex-direction: column;
-    gap: 7px;
-  }
-}
+.monitor-page { min-width: 0; padding: 4px; color: var(--el-text-color-primary); }
+.page-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+.page-header h1 { font-size: 23px; font-weight: 650; margin: 0; letter-spacing: -.5px; }
+.subheading { color: var(--el-text-color-secondary); font-size: 13px; margin: 6px 0 0; }
+.header-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.header-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.refresh-label, .muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.notice { margin: 0 0 12px; }
+.run-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 15px; background: var(--el-fill-color-light); border: 1px solid var(--el-border-color-lighter); border-radius: 9px; margin-bottom: 18px; font-size: 13px; }
+.run-banner.active { background: var(--el-color-primary-light-9); border-color: var(--el-color-primary-light-7); }
+.run-info { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.state-dot, .group-dot { width: 8px; height: 8px; display: inline-block; border-radius: 50%; flex-shrink: 0; }
+.green { background: #16a36e; }.red { background: #e05256; }.blue { background: #4389ee; }.amber { background: #e6a23c; }.gray { background: #94a3b8; }
+.sweep-progress { flex: 1; max-width: 220px; min-width: 120px; }
+.timestamp { color: var(--el-text-color-secondary); font-size: 12px; }
+.stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+.stat-card, .panel, .time-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-lighter); border-radius: 10px; box-shadow: 0 2px 5px rgb(15 23 42 / 3%); }
+.stat-card { padding: 16px; min-width: 0; }
+.stat-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--el-text-color-regular); }
+.stat-number { font-size: 31px; line-height: 1.2; font-weight: 650; margin: 18px 0 12px; font-variant-numeric: tabular-nums; letter-spacing: -.6px; }
+.stat-number small { font-size: 14px; color: var(--el-text-color-secondary); font-weight: 400; }
+.online { color: #14966a; }.offline { color: #df5158; }.warning { color: #d28a21; }
+.stat-foot { font-size: 12px; color: var(--el-text-color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; margin: 14px 0 18px; }
+.time-card { padding: 12px 15px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.time-card span { color: var(--el-text-color-secondary); }
+.time-card strong { font-weight: 550; font-variant-numeric: tabular-nums; }
+.panel { padding: 19px; margin-bottom: 18px; min-width: 0; }
+.panel-title { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 15px; flex-wrap: wrap; }
+.panel-title h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.panel-title p { margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
+.alert-filter { width: 145px; }
+.object-name { font-weight: 500; }
+.stale-tag { margin: 4px 0 0 6px; }
+.pagination { display: flex; justify-content: flex-end; margin-top: 13px; overflow: auto; }
+.lower-grid { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr); gap: 16px; align-items: start; }
+.rank-panel :deep(.el-tabs__header) { margin-bottom: 12px; }
+.rank-list { display: grid; gap: 17px; }
+.rank-caption { font-size: 12px; color: var(--el-text-color-secondary); }
+.rank-row { min-width: 0; }
+.rank-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.rank-line strong { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.rank-name { font: inherit; background: none; border: 0; color: var(--el-color-primary); cursor: pointer; text-align: left; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-track { height: 6px; border-radius: 6px; background: var(--el-fill-color); overflow: hidden; margin: 8px 0 6px; }
+.rank-fill { background: #4d88ec; height: 100%; border-radius: inherit; transition: width .25s ease; }
+.rank-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--el-text-color-secondary); font-size: 11px; }
+.group-name { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.drawer-section { margin-bottom: 22px; }
+.drawer-section h3 { font-size: 15px; margin: 0 0 16px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 16px; }
+.form-grid :deep(.el-input-number) { width: 100%; }
+.form-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; display: block; margin: 4px 0; }
+@media (max-width: 1380px) { .stat-grid { grid-template-columns: repeat(3, minmax(0,1fr)); } }
+@media (max-width: 1050px) { .lower-grid { grid-template-columns: 1fr; } .stat-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+@media (max-width: 640px) { .stat-grid, .time-grid, .form-grid { grid-template-columns: 1fr; } .panel { padding: 13px; } .stat-number { font-size: 26px; } }
 </style>
