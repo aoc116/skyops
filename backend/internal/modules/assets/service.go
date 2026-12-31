@@ -322,6 +322,14 @@ func (s *Service) List(
 	ctx context.Context,
 	query QueryRequest,
 ) (*AssetListResponse, error) {
+	return s.ListForUser(ctx, 0, query)
+}
+
+func (s *Service) ListForUser(
+	ctx context.Context,
+	userID int64,
+	query QueryRequest,
+) (*AssetListResponse, error) {
 	page, pageSize := normalizePagination(
 		query.Page,
 		query.PageSize,
@@ -336,6 +344,18 @@ func (s *Service) List(
 		Provider: query.Provider,
 		Status:   query.Status,
 		GroupID:  query.GroupID,
+	}
+
+	if userID > 0 {
+		all, ownerID, groupIDs, scopeErr := s.visibleAssetScope(ctx, userID)
+		if scopeErr != nil {
+			return nil, scopeErr
+		}
+		if !all {
+			filter.OwnerID = ownerID
+			filter.AllowedGroupIDs = groupIDs
+			filter.RestrictVisibility = true
+		}
 	}
 
 	items, total, err := s.assets.List(
@@ -606,15 +626,43 @@ func (s *Service) CanAccess(
 		return true, nil
 	}
 
-	if s.roles == nil {
-		return false, nil
+	if asset.GroupID != nil {
+		ok, groupErr := s.userInAssetGroup(ctx, userID, *asset.GroupID)
+		if groupErr != nil {
+			return false, groupErr
+		}
+		if ok {
+			return true, nil
+		}
 	}
 
-	return s.roles.HasPermission(
-		ctx,
-		userID,
-		"assets.read",
-	)
+	return false, nil
+}
+
+func (s *Service) userInAssetGroup(ctx context.Context, userID, groupID int64) (bool, error) {
+	var count int64
+	err := s.assets.DB().WithContext(ctx).
+		Table("user_asset_groups").
+		Where("user_id = ? AND group_id = ?", userID, groupID).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (s *Service) visibleAssetScope(ctx context.Context, userID int64) (all bool, ownerID int64, groupIDs []int64, err error) {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	if user.IsSuperuser {
+		return true, 0, nil, nil
+	}
+	if err := s.assets.DB().WithContext(ctx).
+		Table("user_asset_groups").
+		Where("user_id = ?", userID).
+		Pluck("group_id", &groupIDs).Error; err != nil {
+		return false, 0, nil, err
+	}
+	return false, userID, groupIDs, nil
 }
 
 func validateCreateRequest(request CreateRequest) error {

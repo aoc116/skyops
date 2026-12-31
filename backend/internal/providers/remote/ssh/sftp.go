@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"strings"
 
@@ -82,6 +83,9 @@ func (c *sftpClient) List(
 	if _, err := normalizeSFTPPath(realPath); err != nil {
 		return nil, err
 	}
+	if err := enforceSFTPJail(realPath); err != nil {
+		return nil, err
+	}
 
 	entries, err := c.client.ReadDir(realPath)
 	if err != nil {
@@ -126,6 +130,9 @@ func (c *sftpClient) Stat(
 	realPath, err := c.client.RealPath(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("resolve SFTP path: %w", err)
+	}
+	if err := enforceSFTPJail(realPath); err != nil {
+		return nil, err
 	}
 
 	info, err := c.client.Stat(realPath)
@@ -276,6 +283,9 @@ func (c *sftpClient) Open(
 	if err != nil {
 		return nil, fmt.Errorf("resolve SFTP file: %w", err)
 	}
+	if err := enforceSFTPJail(realPath); err != nil {
+		return nil, err
+	}
 
 	info, err := c.client.Stat(realPath)
 	if err != nil {
@@ -319,6 +329,9 @@ func (c *sftpClient) Create(
 	}
 
 	target := path.Join(realParent, path.Base(cleaned))
+	if err := enforceSFTPJail(target); err != nil {
+		return nil, err
+	}
 
 	file, err := c.client.Create(target)
 	if err != nil {
@@ -326,6 +339,25 @@ func (c *sftpClient) Create(
 	}
 
 	return file, nil
+}
+
+func enforceSFTPJail(resolved string) error {
+	jail := strings.TrimSpace(os.Getenv("SFTP_ROOT_JAIL"))
+	if jail == "" {
+		return nil
+	}
+	cleanedJail, err := normalizeSFTPPath(jail)
+	if err != nil {
+		return err
+	}
+	cleaned, err := normalizeSFTPPath(resolved)
+	if err != nil {
+		return err
+	}
+	if cleaned == cleanedJail || strings.HasPrefix(cleaned, cleanedJail+"/") {
+		return nil
+	}
+	return ErrSFTPPathEscape
 }
 
 func (c *sftpClient) Close() error {

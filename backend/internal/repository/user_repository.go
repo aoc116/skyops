@@ -61,9 +61,9 @@ func (r *UserRepository) UpdatePassword(
 		Model(&models.User{}).
 		Where("id = ?", userID).
 		Updates(map[string]any{
-			"password_hash":        passwordHash,
-			"password_changed_at":  now,
-			"updated_at":           now,
+			"password_hash":       passwordHash,
+			"password_changed_at": now,
+			"updated_at":          now,
 		}).Error
 }
 

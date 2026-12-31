@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/providers/remote"
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/security"
 )
 
 const (
@@ -65,6 +66,12 @@ func (c *Client) Connect(
 		return err
 	}
 
+	safeHost, err := security.ResolveSafeRemoteHost(ctx, config.Host)
+	if err != nil {
+		return fmt.Errorf("SSH target rejected: %w", err)
+	}
+	config.Host = safeHost
+
 	knownHostsPath := strings.TrimSpace(os.Getenv("SSH_KNOWN_HOSTS"))
 
 	if knownHostsPath == "" {
@@ -72,13 +79,18 @@ func (c *Client) Connect(
 	}
 
 	if _, err := os.Stat(knownHostsPath); err != nil {
-		return fmt.Errorf("SSH known_hosts file unavailable: %w", err)
+		file, createErr := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if createErr != nil {
+			return fmt.Errorf("SSH known_hosts file unavailable: %w", err)
+		}
+		_ = file.Close()
 	}
 
-	hostKeyCallback, err := knownhosts.New(knownHostsPath)
+	baseCallback, err := knownhosts.New(knownHostsPath)
 	if err != nil {
 		return fmt.Errorf("load SSH known_hosts: %w", err)
 	}
+	hostKeyCallback := tofuHostKeyCallback(knownHostsPath, baseCallback)
 
 	timeout := config.ConnectTimeout
 	if timeout <= 0 || timeout > 60*time.Second {
@@ -503,6 +515,36 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	}
 
 	return b.buf.Write(p)
+}
+
+func tofuHostKeyCallback(path string, base ssh.HostKeyCallback) ssh.HostKeyCallback {
+	policy := strings.ToLower(strings.TrimSpace(os.Getenv("SSH_HOST_KEY_POLICY")))
+	if policy == "" {
+		policy = "tofu"
+	}
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := base(hostname, remote, key)
+		if err == nil {
+			return nil
+		}
+		var keyErr *knownhosts.KeyError
+		if !errors.As(err, &keyErr) || len(keyErr.Want) > 0 {
+			return err
+		}
+		if policy != "tofu" && policy != "accept-new" {
+			return err
+		}
+		line := knownhosts.Line([]string{hostname}, key)
+		file, openErr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+		if openErr != nil {
+			return openErr
+		}
+		defer file.Close()
+		if _, writeErr := file.WriteString(line + "\n"); writeErr != nil {
+			return writeErr
+		}
+		return nil
+	}
 }
 
 func (b *limitedBuffer) String() string {

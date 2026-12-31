@@ -158,9 +158,9 @@ func (h *Handler) BatchImport(c *gin.Context) {
 	response.Success(c, result)
 }
 
-func RegisterRoutes(e *gin.Engine, jwt *security.JWTManager, permissions security.PermissionChecker, h *Handler) {
+func RegisterRoutes(e *gin.Engine, jwt *security.JWTManager, guard security.SessionGuard, permissions security.PermissionChecker, h *Handler) {
 	api := e.Group("/api/v1")
-	api.Use(security.JWTAuth(jwt))
+	api.Use(security.JWTAuthWithSession(jwt, guard))
 	api.POST("/hardening/policies/:id/set-default", security.RequirePermission(permissions, "hardening.policy.write"), h.SetDefault)
 	api.POST("/hardening/jobs/latest-batch", security.RequirePermission(permissions, "hardening.read"),
 		security.RequirePermission(permissions, "assets.read"), h.LatestBatch)

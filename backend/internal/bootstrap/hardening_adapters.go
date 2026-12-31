@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,15 @@ func (a hardeningAssetAdapter) GetHardeningAsset(ctx context.Context, assetID in
 		osType = models.HardeningOSWindows
 	}
 
+	sshPort := 22
+	if raw := metadataText(asset.Metadata, "windows_ssh_port"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 && parsed <= 65535 {
+			sshPort = parsed
+		}
+	} else if value, ok := asset.Metadata["windows_ssh_port"].(float64); ok && value > 0 && value <= 65535 {
+		sshPort = int(value)
+	}
+
 	username := metadataText(asset.Metadata, "ssh_username")
 	if osType == models.HardeningOSWindows {
 		if rdpUser := metadataText(asset.Metadata, "rdp_username"); rdpUser != "" {
@@ -75,6 +85,7 @@ func (a hardeningAssetAdapter) GetHardeningAsset(ctx context.Context, assetID in
 		CredentialID: credentialID,
 		GroupName:    groupName,
 		Username:     username,
+		SSHPort:      sshPort,
 	}, nil
 }
 
@@ -216,6 +227,9 @@ func (a hardeningRemoteAdapter) GetPlatformSourceIP(
 	port := asset.Port
 	if asset.OSType == models.HardeningOSWindows {
 		port = 22
+		if asset.SSHPort > 0 {
+			port = asset.SSHPort
+		}
 	}
 
 	output, err := a.Execute(ctx, asset.ID, port, "printf '%s\\n' \"$SSH_CONNECTION\"", nil)

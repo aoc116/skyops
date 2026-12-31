@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	ErrInvalidToken = errors.New("invalid token")
+	ErrInvalidToken   = errors.New("invalid token")
 	ErrWrongTokenType = errors.New("wrong token type")
 )
 
@@ -23,13 +23,16 @@ const (
 )
 
 type TokenClaims struct {
-	UserID   int64    `json:"uid"`
-	Username string   `json:"username"`
-	Roles    []string `json:"roles"`
+	UserID    int64     `json:"uid"`
+	Username  string    `json:"username"`
+	Roles     []string  `json:"roles"`
 	TokenType TokenType `json:"token_type"`
+	SessionID string    `json:"sid"`
 
 	jwt.RegisteredClaims
 }
+
+const MFAToken TokenType = "mfa"
 
 type TokenPair struct {
 	AccessToken  string    `json:"access_token"`
@@ -77,8 +80,9 @@ func (m *JWTManager) GeneratePair(
 	userID int64,
 	username string,
 	roles []string,
+	sessionID string,
 ) (*TokenPair, error) {
-	if userID <= 0 || username == "" {
+	if userID <= 0 || username == "" || sessionID == "" {
 		return nil, errors.New("invalid token subject")
 	}
 
@@ -89,6 +93,7 @@ func (m *JWTManager) GeneratePair(
 		username,
 		roles,
 		AccessToken,
+		sessionID,
 		m.accessDuration,
 		now,
 	)
@@ -101,6 +106,7 @@ func (m *JWTManager) GeneratePair(
 		username,
 		nil,
 		RefreshToken,
+		sessionID,
 		m.refreshDuration,
 		now,
 	)
@@ -122,6 +128,7 @@ func (m *JWTManager) generate(
 	username string,
 	roles []string,
 	tokenType TokenType,
+	sessionID string,
 	duration time.Duration,
 	now time.Time,
 ) (string, time.Time, error) {
@@ -138,6 +145,7 @@ func (m *JWTManager) generate(
 		Username:  username,
 		Roles:     append([]string(nil), roles...),
 		TokenType: tokenType,
+		SessionID: sessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    m.issuer,
 			Subject:   fmt.Sprintf("%d", userID),
@@ -190,7 +198,8 @@ func (m *JWTManager) Parse(
 
 	if claims.UserID <= 0 ||
 		claims.Subject != fmt.Sprintf("%d", claims.UserID) ||
-		claims.ID == "" {
+		claims.ID == "" ||
+		claims.SessionID == "" {
 		return nil, ErrInvalidToken
 	}
 
@@ -199,4 +208,10 @@ func (m *JWTManager) Parse(
 	}
 
 	return claims, nil
+}
+
+func (m *JWTManager) GenerateMFAToken(userID int64, username string) (string, error) {
+	now := time.Now().UTC()
+	token, _, err := m.generate(userID, username, nil, MFAToken, "mfa", 5*time.Minute, now)
+	return token, err
 }

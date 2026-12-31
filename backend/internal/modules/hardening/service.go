@@ -46,6 +46,8 @@ type HardeningAsset struct {
 	GroupName string
 
 	Username string
+
+	SSHPort int
 }
 
 type HardeningAssetStore interface {
@@ -472,9 +474,12 @@ func (s *Service) Execute(
 	targetPort := request.TargetPort
 	allowedCIDRs := request.AllowedCIDRs
 
-	repairLogin := policy.RepairSSHLogin
-	if request.RepairSSHLogin != nil {
-		repairLogin = *request.RepairSSHLogin
+	repairLogin := false
+	if request.RepairSSHLogin != nil && *request.RepairSSHLogin {
+		if !request.ConfirmRepairSSHLogin {
+			return nil, errors.New("repair_ssh_login requires confirm_repair_ssh_login")
+		}
+		repairLogin = true
 	}
 
 	watchdog := request.WatchdogTimeoutSeconds
@@ -803,7 +808,7 @@ func (s *Service) executeWindows(
 		return err
 	}
 
-	output, err := s.executor.Execute(ctx, asset.ID, 22, buildPowerShellCommand(plan.Script), plan.Payload)
+	output, err := s.executor.Execute(ctx, asset.ID, windowsSSHPort(asset), buildPowerShellCommand(plan.Script), plan.Payload)
 	if err != nil {
 		return err
 	}
@@ -1160,7 +1165,7 @@ func (s *Service) VerifyAndConfirm(
 				_, err = s.executor.Execute(
 					ctx,
 					job.AssetID,
-					22,
+					windowsSSHPort(asset),
 					"powershell.exe -NoProfile -NonInteractive -Command -",
 					[]byte(controlScript),
 				)
@@ -1257,10 +1262,15 @@ func (s *Service) Rollback(
 			return nil, buildErr
 		}
 
+		asset, assetErr := s.assets.GetHardeningAsset(ctx, job.AssetID)
+		if assetErr != nil {
+			return nil, assetErr
+		}
+
 		_, err = s.executor.Execute(
 			ctx,
 			job.AssetID,
-			22,
+			windowsSSHPort(asset),
 			"powershell.exe -NoProfile -NonInteractive -Command -",
 			[]byte(controlScript),
 		)
@@ -1318,6 +1328,13 @@ func buildLinuxControlCommand(jobID int64, action string) string {
 		action,
 		jobID,
 	)
+}
+
+func windowsSSHPort(asset *HardeningAsset) int {
+	if asset != nil && asset.SSHPort > 0 {
+		return asset.SSHPort
+	}
+	return 22
 }
 
 func wipeSecret(value []byte) {

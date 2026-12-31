@@ -156,19 +156,6 @@ func (h *Handler) CreateTerminalTicket(c *gin.Context) {
 }
 
 func (h *Handler) WebSocketTerminal(c *gin.Context) {
-	raw := strings.TrimSpace(c.Query("ticket"))
-
-	if raw == "" {
-		c.AbortWithStatus(http.StatusUnauthorized)
-		return
-	}
-
-	ticket, err := h.service.Tickets().Consume(raw)
-	if err != nil {
-		c.AbortWithStatus(http.StatusUnauthorized)
-		return
-	}
-
 	conn, err := h.upgrader.Upgrade(
 		c.Writer,
 		c.Request,
@@ -179,6 +166,33 @@ func (h *Handler) WebSocketTerminal(c *gin.Context) {
 	}
 
 	defer conn.Close()
+
+	raw := strings.TrimSpace(c.Query("ticket"))
+	if raw == "" {
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, payload, readErr := conn.ReadMessage()
+		if readErr != nil {
+			return
+		}
+		var hello struct {
+			Type   string `json:"type"`
+			Ticket string `json:"ticket"`
+		}
+		if json.Unmarshal(payload, &hello) != nil || hello.Ticket == "" {
+			return
+		}
+		raw = strings.TrimSpace(hello.Ticket)
+	}
+
+	ticket, err := h.service.Tickets().Consume(raw)
+	if err != nil {
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "unauthorized"),
+			time.Now().Add(websocketWriteTimeout),
+		)
+		return
+	}
 
 	conn.SetReadLimit(websocketMaxMessage)
 

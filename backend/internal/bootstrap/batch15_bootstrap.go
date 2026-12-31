@@ -18,5 +18,5 @@ func (s *Server) attachBatch15(assets *assetmodule.Service, permissions security
 		return repository.NewAuditRepository(tx).CreateAuditLog(ctx, record)
 	}
 	handler := batch15.NewHandler(s.db, audit, assetmodule.CreateBatch15Asset, assets.Batch15AllowedAssetIDs, permissions)
-	batch15.RegisterRoutes(s.engine, s.jwtManager, permissions, handler)
+	batch15.RegisterRoutes(s.engine, s.jwtManager, s.authService, permissions, handler)
 }

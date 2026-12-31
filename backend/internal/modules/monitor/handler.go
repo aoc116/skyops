@@ -214,9 +214,9 @@ func (h *Handler) SweepNow(c *gin.Context) {
 // RegisterRoutes reuses the existing permission names rather than inserting
 // duplicate RBAC records. Both read permissions are required for the combined
 // resource overview. Global settings and manual sweeps are super-admin only.
-func RegisterRoutes(e *gin.Engine, jwt *security.JWTManager, permissions security.PermissionChecker, h *Handler) {
+func RegisterRoutes(e *gin.Engine, jwt *security.JWTManager, guard security.SessionGuard, permissions security.PermissionChecker, h *Handler) {
 	api := e.Group("/api/v1/monitor")
-	api.Use(security.JWTAuth(jwt), security.RequirePermission(permissions, "assets.read"),
+	api.Use(security.JWTAuthWithSession(jwt, guard), security.RequirePermission(permissions, "assets.read"),
 		security.RequirePermission(permissions, "relay.read"))
 	api.GET("/overview", h.Overview)
 	api.GET("/settings", h.GetSettings)

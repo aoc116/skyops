@@ -7,12 +7,26 @@ type LoginRequest struct {
 	Password string `json:"password" binding:"required,min=1,max=1024"`
 }
 
+type MFAVerifyRequest struct {
+	MFAToken string `json:"mfa_token" binding:"required"`
+	Code     string `json:"code" binding:"required,len=6"`
+}
+
+type MFAConfirmRequest struct {
+	Code string `json:"code" binding:"required,len=6"`
+}
+
+type MFADisableRequest struct {
+	Password string `json:"password" binding:"required"`
+	Code     string `json:"code" binding:"required,len=6"`
+}
+
 type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token" binding:"required"`
 }
 
 type LogoutRequest struct {
-	RefreshToken string `json:"refresh_token" binding:"required"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 type ChangePasswordRequest struct {
@@ -28,11 +42,15 @@ type UserResponse struct {
 	Status      int16      `json:"status"`
 	IsSuperuser bool       `json:"is_superuser"`
 	Roles       []string   `json:"roles"`
+	Permissions []string   `json:"permissions"`
+	TOTPEnabled bool       `json:"totp_enabled"`
 	CreatedAt   time.Time  `json:"created_at"`
 	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
 }
 
 type AuthResponse struct {
-	User   UserResponse `json:"user"`
-	Tokens any          `json:"tokens"`
+	User        UserResponse `json:"user"`
+	Tokens      any          `json:"tokens,omitempty"`
+	MFARequired bool         `json:"mfa_required,omitempty"`
+	MFAToken    string       `json:"mfa_token,omitempty"`
 }

@@ -57,8 +57,15 @@ func (h *Handler) List(c *gin.Context) {
 		assetID = &value
 	}
 
-	result, err := h.service.List(
+	userID, ok := currentUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+
+	result, err := h.service.ListForUser(
 		c.Request.Context(),
+		userID,
 		page,
 		pageSize,
 		assetID,
@@ -79,7 +86,13 @@ func (h *Handler) Get(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.Get(c.Request.Context(), id)
+	userID, ok := currentUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+
+	result, err := h.service.GetForUser(c.Request.Context(), userID, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.NotFound(c, "credential not found")

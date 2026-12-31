@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	assetmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/assets"
@@ -48,7 +49,8 @@ type Server struct {
 	version string
 	commit  string
 
-	jwtManager *security.JWTManager
+	jwtManager  *security.JWTManager
+	authService *authmodule.Service
 
 	ticketCleanupStop    chan struct{}
 	rdpTicketCleanupStop chan struct{}
@@ -66,7 +68,7 @@ func NewServer(
 		return nil, errors.New("configuration and database are required")
 	}
 
-	masterKey, err := security.LoadMasterKey(os.Getenv("MASTER_KEY"))
+	masterKey, err := security.LoadMasterKeyStrict(os.Getenv("MASTER_KEY"))
 	if err != nil {
 		return nil, fmt.Errorf("load MASTER_KEY: %w", err)
 	}
@@ -76,9 +78,9 @@ func NewServer(
 		return nil, err
 	}
 
-	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
-	if len(jwtSecret) < 32 {
-		return nil, errors.New("JWT_SECRET must contain at least 32 bytes")
+	jwtSecret, err := security.LoadJWTSecret(os.Getenv("JWT_SECRET"))
+	if err != nil {
+		return nil, err
 	}
 
 	jwtManager, err := security.NewJWTManager(
@@ -105,6 +107,7 @@ func NewServer(
 		sessionRepo,
 		auditRepo,
 		jwtManager,
+		encryptor,
 	)
 
 	credentialService := credentialmodule.NewService(
@@ -260,6 +263,12 @@ func NewServer(
 	}
 
 	engine := gin.New()
+	trusted := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
+	if trusted == "" {
+		_ = engine.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+	} else {
+		_ = engine.SetTrustedProxies(strings.Split(trusted, ","))
+	}
 
 	ticketCleanupStop := make(chan struct{})
 	rdpTicketCleanupStop := make(chan struct{})
@@ -272,6 +281,7 @@ func NewServer(
 		version:              version,
 		commit:               commit,
 		jwtManager:           jwtManager,
+		authService:          authService,
 		ticketCleanupStop:    ticketCleanupStop,
 		rdpTicketCleanupStop: rdpTicketCleanupStop,
 	}
@@ -435,6 +445,10 @@ func (s *Server) registerMiddleware(
 			"strict-origin-when-cross-origin",
 		)
 		c.Header("Cache-Control", "no-store")
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+			c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		c.Next()
 	})
 
@@ -466,16 +480,20 @@ func (s *Server) registerRoutes(
 	authRoutes := api.Group("/auth")
 	{
 		authRoutes.POST("/login", authHandler.Login)
+		authRoutes.POST("/mfa/verify", authHandler.VerifyMFA)
 		authRoutes.POST("/refresh", authHandler.Refresh)
 	}
 
 	protected := api.Group("")
-	protected.Use(security.JWTAuth(s.jwtManager))
+	protected.Use(security.JWTAuthWithSession(s.jwtManager, s.authService))
 
 	{
 		protected.POST("/auth/logout", authHandler.Logout)
 		protected.GET("/auth/me", authHandler.Me)
 		protected.PUT("/auth/password", authHandler.ChangePassword)
+		protected.POST("/auth/mfa/enroll", authHandler.EnrollMFA)
+		protected.POST("/auth/mfa/confirm", authHandler.ConfirmMFA)
+		protected.POST("/auth/mfa/disable", authHandler.DisableMFA)
 
 		// Asset read.
 		assetRead := protected.Group("/assets")
@@ -485,9 +503,17 @@ func (s *Server) registerRoutes(
 		{
 			assetRead.GET("", assetHandler.List)
 			assetRead.GET("/:id", assetHandler.Get)
-			assetRead.POST("/:id/test", assetHandler.TestConnection)
-			assetRead.POST("/:id/health-check", assetHandler.TestConnection)
 			assetRead.GET("/:id/health", assetHandler.Health)
+		}
+
+		assetProbe := protected.Group("/assets")
+		assetProbe.Use(
+			security.RequirePermission(roleRepo, "assets.read"),
+			security.RequirePermission(roleRepo, "credentials.use"),
+		)
+		{
+			assetProbe.POST("/:id/test", assetHandler.TestConnection)
+			assetProbe.POST("/:id/health-check", assetHandler.TestConnection)
 		}
 
 		// Asset write.
@@ -717,18 +743,20 @@ func (s *Server) healthHandler(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{
-		"status":   "healthy",
-		"database": "connected",
-		"time":     time.Now().UTC().Format(time.RFC3339),
+		"status": "healthy",
 	})
 }
 
 func (s *Server) versionHandler(c *gin.Context) {
+	if strings.EqualFold(s.config.App.Environment, "production") {
+		host, _, _ := strings.Cut(c.Request.RemoteAddr, ":")
+		if host != "127.0.0.1" && host != "::1" && c.GetHeader("Authorization") == "" {
+			response.Unauthorized(c, "authentication required")
+			return
+		}
+	}
 	response.Success(c, gin.H{
-		"name":        s.config.App.Name,
-		"version":     s.version,
-		"commit":      s.commit,
-		"environment": s.config.App.Environment,
-		"go_version":  "1.23+",
+		"name":    s.config.App.Name,
+		"version": s.version,
 	})
 }

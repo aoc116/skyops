@@ -350,7 +350,7 @@ export class GuacClient {
     )
   }
 
-  connect(url: string): void {
+  connect(url: string, ticket?: string): void {
     if (this.closed) {
       throw new Error('Guacamole 客户端已经关闭')
     }
@@ -369,6 +369,10 @@ export class GuacClient {
 
     socket.onopen = () => {
       if (this.socket !== socket) return
+
+      if (ticket) {
+        socket.send(JSON.stringify({ type: 'auth', ticket }))
+      }
 
       this.setStatus('connected')
       this.canvas.focus()

@@ -47,27 +47,49 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = value
   }
 
+  function applyLoginResult(result: {
+    access_token?: string
+    refresh_token?: string
+    tokens?: { access_token: string; refresh_token: string }
+    user?: UserInfo
+  }): void {
+    const access = result.tokens?.access_token || result.access_token || ''
+    const refresh = result.tokens?.refresh_token || result.refresh_token || ''
+    if (!access) {
+      throw new Error('登录接口未返回 Access Token')
+    }
+    setTokens({
+      access_token: access,
+      refresh_token: refresh
+    })
+    if (result.user) {
+      setUser(result.user)
+    }
+  }
+
   async function login(request: LoginRequest): Promise<void> {
     loading.value = true
 
     try {
       const result = await authAPI.login(request)
 
-      if (!result.access_token) {
-        throw new Error('登录接口未返回 Access Token')
+      if (result.mfa_required && result.mfa_token) {
+        const code = window.prompt('请输入身份验证器中的 6 位验证码')
+        if (!code) {
+          throw new Error('需要多因素验证码')
+        }
+        const verified = await authAPI.verifyMFA(result.mfa_token, code.trim())
+        applyLoginResult(verified)
+        initialized.value = true
+        return
       }
 
-      setTokens({
-        access_token: result.access_token,
-        refresh_token: result.refresh_token ?? ''
-      })
-
-      if (result.user) {
-        setUser(result.user)
-      } else {
+      applyLoginResult(result)
+      if (!result.user && !(result as { tokens?: { user?: unknown } }).tokens) {
+        await fetchMe()
+      } else if (!user.value) {
         await fetchMe()
       }
-
       initialized.value = true
     } finally {
       loading.value = false

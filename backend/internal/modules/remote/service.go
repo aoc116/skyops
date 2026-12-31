@@ -2,6 +2,8 @@ package remote
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -180,12 +182,17 @@ func (s *Service) Exec(
 		auditResult = "failed"
 	}
 
-	auditErr := s.writeAudit(
+	auditErr := s.writeAuditDetail(
 		ctx,
 		userID,
 		"remote.exec",
 		assetID,
 		auditResult,
+		map[string]any{
+			"asset_id":        assetID,
+			"command_sha256":  commandDigest(command),
+			"command_preview": safeCommandPreview(command),
+		},
 	)
 
 	if auditErr != nil {
@@ -451,6 +458,51 @@ func (s *Service) writeAudit(
 	}
 
 	return s.audit.CreateAuditLog(auditContext, record)
+}
+
+func (s *Service) writeAuditDetail(
+	ctx context.Context,
+	userID int64,
+	action string,
+	assetID int64,
+	result string,
+	detail map[string]any,
+) error {
+	if s.audit == nil {
+		return errors.New("audit service unavailable")
+	}
+	auditContext, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	record := security.AuditRecord{
+		UserID:        &userID,
+		Action:        action,
+		ResourceType:  "asset",
+		ResourceID:    fmt.Sprintf("%d", assetID),
+		RequestMethod: "REMOTE",
+		RequestPath:   "/remote",
+		Result:        result,
+		Detail:        detail,
+	}
+	return s.audit.CreateAuditLog(auditContext, record)
+}
+
+func commandDigest(command string) string {
+	sum := sha256.Sum256([]byte(command))
+	return hex.EncodeToString(sum[:])
+}
+
+func safeCommandPreview(command string) string {
+	command = strings.TrimSpace(command)
+	if len(command) > 80 {
+		command = command[:80]
+	}
+	lower := strings.ToLower(command)
+	for _, marker := range []string{"password", "secret", "token", "private"} {
+		if strings.Contains(lower, marker) {
+			return "[redacted]"
+		}
+	}
+	return command
 }
 
 func zeroBytes(value []byte) {

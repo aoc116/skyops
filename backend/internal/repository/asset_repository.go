@@ -12,14 +12,17 @@ import (
 )
 
 type AssetFilter struct {
-	Type     string
-	Group    string
-	Env      string
-	Tag      string
-	Keyword  string
-	Status   *int16
-	Provider string
-	GroupID  string
+	Type               string
+	Group              string
+	Env                string
+	Tag                string
+	Keyword            string
+	Status             *int16
+	Provider           string
+	GroupID            string
+	OwnerID            int64
+	AllowedGroupIDs    []int64
+	RestrictVisibility bool
 }
 
 type AssetRepository struct {
@@ -127,6 +130,18 @@ func (r *AssetRepository) List(
 	query := r.db.WithContext(ctx).
 		Model(&models.Asset{}).
 		Joins("LEFT JOIN asset_groups ON asset_groups.id = assets.group_id")
+
+	if filter.RestrictVisibility {
+		if len(filter.AllowedGroupIDs) == 0 {
+			query = query.Where("assets.created_by = ?", filter.OwnerID)
+		} else {
+			query = query.Where(
+				"assets.created_by = ? OR assets.group_id IN ?",
+				filter.OwnerID,
+				filter.AllowedGroupIDs,
+			)
+		}
+	}
 
 	if filter.Type != "" {
 		query = query.Where("assets.type = ?", filter.Type)

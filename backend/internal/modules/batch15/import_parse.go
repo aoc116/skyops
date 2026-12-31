@@ -56,6 +56,18 @@ type ImportResponse struct {
 	Rows      []ImportRow `json:"rows"`
 }
 
+func formulaPrefix(value string) bool {
+	if value == "" {
+		return false
+	}
+	switch value[0] {
+	case '=', '+', '-', '@':
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizedHost(input string) (string, error) {
 	host := strings.TrimSpace(input)
 	if len(host) == 0 || len(host) > 255 || strings.ContainsAny(host, "/\\@%?#") {
@@ -132,6 +144,9 @@ func parseTags(input string) ([]string, error) {
 		if !validText(v, 64, true) {
 			return nil, errors.New("标签长度或字符无效")
 		}
+		if formulaPrefix(v) {
+			return nil, errors.New("标签不能以电子表格公式字符开头")
+		}
 		if !seen[v] {
 			out = append(out, v)
 			seen[v] = true
@@ -161,6 +176,10 @@ func projectRecord(line int, fields []string) ImportRow {
 	}
 	if !validText(v[0], 128, true) {
 		row.Reason = "名称不能为空或超过 128 字节"
+		return row
+	}
+	if formulaPrefix(v[0]) {
+		row.Reason = "名称不能以电子表格公式字符开头"
 		return row
 	}
 	row.Name = v[0]

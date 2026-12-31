@@ -651,7 +651,7 @@ async function connectRDP(): Promise<void> {
       ticketResponse.ticket
     )
 
-    guac.connect(url)
+    guac.connect(url, ticketResponse.ticket)
 
     ElMessage.success(
       `已分配中转节点：${ticketResponse.relay_name}`

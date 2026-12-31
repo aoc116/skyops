@@ -47,8 +47,15 @@ func (h *Handler) List(c *gin.Context) {
 		status = &parsed
 	}
 
-	result, err := h.service.List(
+	userID, ok := currentUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+
+	result, err := h.service.ListForUser(
 		c.Request.Context(),
+		userID,
 		QueryRequest{
 			Page:     page,
 			PageSize: pageSize,

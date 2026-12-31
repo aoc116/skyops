@@ -648,6 +648,7 @@ func (s *Service) writeAudit(
 			RequestMethod: "PANEL",
 			RequestPath:   "/api/v1/panels",
 			Result:        result,
+			Detail:        map[string]any{"asset_id": assetID, "action": action},
 		},
 	)
 }
@@ -718,6 +719,10 @@ func panelBaseURL(asset *assets.AssetResponse) (string, error) {
 
 		if scheme == "" {
 			scheme = "https"
+		}
+
+		if scheme == "http" && metadataValue(asset.Metadata, "allow_insecure_http") != "true" {
+			return "", ErrPanelTarget
 		}
 
 		if scheme != "https" && scheme != "http" {

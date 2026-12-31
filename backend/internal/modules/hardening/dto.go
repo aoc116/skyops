@@ -54,6 +54,8 @@ type ExecuteHardeningRequest struct {
 
 	RepairSSHLogin *bool `json:"repair_ssh_login"`
 
+	ConfirmRepairSSHLogin bool `json:"confirm_repair_ssh_login"`
+
 	ChangePassword bool `json:"change_password"`
 
 	GeneratePassword bool `json:"generate_password"`
