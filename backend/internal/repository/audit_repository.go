@@ -26,6 +26,11 @@ func (r *AuditRepository) CreateAuditLog(
 		sourceIP = &record.SourceIP
 	}
 
+	detail := record.Detail
+	if detail == nil {
+		detail = map[string]any{}
+	}
+
 	log := models.AuditLog{
 		UserID:        record.UserID,
 		Username:      record.Username,
@@ -36,7 +41,7 @@ func (r *AuditRepository) CreateAuditLog(
 		RequestPath:   record.RequestPath,
 		SourceIP:      sourceIP,
 		UserAgent:     record.UserAgent,
-		RequestData:   map[string]any{},
+		RequestData:   detail,
 		Result:        record.Result,
 		DurationMS:    &record.DurationMS,
 	}

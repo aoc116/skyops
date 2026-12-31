@@ -36,9 +36,9 @@ func (h *Handler) Login(c *gin.Context) {
 
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrAccountDisabled):
-			response.Forbidden(c, "account disabled")
-		case errors.Is(err, ErrInvalidCredentials):
+		case errors.Is(err, ErrRateLimited):
+			c.JSON(http.StatusTooManyRequests, gin.H{"code": 429, "message": "too many authentication attempts", "data": nil})
+		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrAccountDisabled):
 			response.Unauthorized(c, "invalid username or password")
 		default:
 			response.InternalError(c, "login failed")
@@ -65,6 +65,10 @@ func (h *Handler) Refresh(c *gin.Context) {
 	)
 
 	if err != nil {
+		if errors.Is(err, ErrRateLimited) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"code": 429, "message": "too many authentication attempts", "data": nil})
+			return
+		}
 		response.Unauthorized(c, "invalid or expired refresh token")
 		return
 	}
@@ -75,10 +79,7 @@ func (h *Handler) Refresh(c *gin.Context) {
 func (h *Handler) Logout(c *gin.Context) {
 	var request LogoutRequest
 
-	if err := c.ShouldBindJSON(&request); err != nil {
-		response.BadRequest(c, "invalid logout request")
-		return
-	}
+	_ = c.ShouldBindJSON(&request)
 
 	value, exists := c.Get(security.ContextUserID)
 	if !exists {
@@ -92,9 +93,12 @@ func (h *Handler) Logout(c *gin.Context) {
 		return
 	}
 
+	sessionID, _ := c.Get(security.ContextSessionID)
+	sid, _ := sessionID.(string)
 	if err := h.service.Logout(
 		c.Request.Context(),
 		userID,
+		sid,
 		request.RefreshToken,
 	); err != nil {
 		response.InternalError(c, "logout failed")
@@ -178,5 +182,81 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 			"changed": true,
 		},
 	})
+}
 
+func (h *Handler) VerifyMFA(c *gin.Context) {
+	var request MFAVerifyRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "invalid mfa request")
+		return
+	}
+	result, err := h.service.CompleteMFA(c.Request.Context(), request.MFAToken, request.Code, c.ClientIP(), c.Request.UserAgent())
+	if err != nil {
+		if errors.Is(err, ErrRateLimited) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"code": 429, "message": "too many authentication attempts", "data": nil})
+			return
+		}
+		response.Unauthorized(c, "invalid username or password")
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *Handler) EnrollMFA(c *gin.Context) {
+	userID, ok := currentAuthUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+	secret, uri, err := h.service.EnrollMFA(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "mfa enrollment failed")
+		return
+	}
+	response.Success(c, gin.H{"secret": secret, "otpauth_url": uri})
+}
+
+func (h *Handler) ConfirmMFA(c *gin.Context) {
+	userID, ok := currentAuthUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+	var request MFAConfirmRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "invalid mfa request")
+		return
+	}
+	if err := h.service.ConfirmMFA(c.Request.Context(), userID, request.Code); err != nil {
+		response.Unauthorized(c, "invalid mfa code")
+		return
+	}
+	response.Success(c, gin.H{"enabled": true})
+}
+
+func (h *Handler) DisableMFA(c *gin.Context) {
+	userID, ok := currentAuthUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+	var request MFADisableRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "invalid mfa request")
+		return
+	}
+	if err := h.service.DisableMFA(c.Request.Context(), userID, request.Password, request.Code); err != nil {
+		response.Unauthorized(c, "invalid username or password")
+		return
+	}
+	response.Success(c, gin.H{"enabled": false})
+}
+
+func currentAuthUserID(c *gin.Context) (int64, bool) {
+	value, exists := c.Get(security.ContextUserID)
+	if !exists {
+		return 0, false
+	}
+	id, ok := value.(int64)
+	return id, ok && id > 0
 }

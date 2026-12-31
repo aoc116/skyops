@@ -30,6 +30,7 @@ func TestJWTGenerateAndParse(t *testing.T) {
 		1,
 		"admin",
 		[]string{"super_admin"},
+		"11111111-1111-1111-1111-111111111111",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +60,7 @@ func TestJWTGenerateAndParse(t *testing.T) {
 func TestJWTRejectWrongTokenType(t *testing.T) {
 	manager := newTestJWTManager(t)
 
-	pair, err := manager.GeneratePair(1, "admin", nil)
+	pair, err := manager.GeneratePair(1, "admin", nil, "11111111-1111-1111-1111-111111111111")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestJWTRejectExpiredToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pair, err := manager.GeneratePair(1, "admin", nil)
+	pair, err := manager.GeneratePair(1, "admin", nil, "11111111-1111-1111-1111-111111111111")
 	if err != nil {
 		t.Fatal(err)
 	}

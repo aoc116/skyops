@@ -8,6 +8,7 @@ import (
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/models"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/repository"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/security"
+	"gorm.io/gorm"
 )
 
 type Service struct {
@@ -75,6 +76,16 @@ func (s *Service) List(
 	pageSize int,
 	assetID *int64,
 ) (*ListResponse, error) {
+	return s.ListForUser(ctx, 0, page, pageSize, assetID)
+}
+
+func (s *Service) ListForUser(
+	ctx context.Context,
+	userID int64,
+	page int,
+	pageSize int,
+	assetID *int64,
+) (*ListResponse, error) {
 	page, pageSize = normalizePagination(page, pageSize)
 
 	items, total, err := s.repository.List(
@@ -83,6 +94,9 @@ func (s *Service) List(
 		pageSize,
 		assetID,
 	)
+	if err == nil && userID > 0 {
+		items, total, err = s.filterVisibleCredentials(ctx, userID, items)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -107,12 +121,76 @@ func (s *Service) Get(
 	ctx context.Context,
 	id int64,
 ) (*CredentialResponse, error) {
+	return s.GetForUser(ctx, 0, id)
+}
+
+func (s *Service) GetForUser(
+	ctx context.Context,
+	userID int64,
+	id int64,
+) (*CredentialResponse, error) {
 	credential, err := s.repository.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	if userID > 0 {
+		visible, visErr := s.credentialVisible(ctx, userID, credential)
+		if visErr != nil {
+			return nil, visErr
+		}
+		if !visible {
+			return nil, gorm.ErrRecordNotFound
+		}
+	}
 
 	return toResponse(credential), nil
+}
+
+func (s *Service) filterVisibleCredentials(ctx context.Context, userID int64, items []models.Credential) ([]models.Credential, int64, error) {
+	visible := make([]models.Credential, 0, len(items))
+	for i := range items {
+		ok, err := s.credentialVisible(ctx, userID, &items[i])
+		if err != nil {
+			return nil, 0, err
+		}
+		if ok {
+			visible = append(visible, items[i])
+		}
+	}
+	return visible, int64(len(visible)), nil
+}
+
+func (s *Service) credentialVisible(ctx context.Context, userID int64, credential *models.Credential) (bool, error) {
+	var user models.User
+	if err := s.repository.DB().WithContext(ctx).First(&user, userID).Error; err != nil {
+		return false, err
+	}
+	if user.Status != 1 {
+		return false, nil
+	}
+	if user.IsSuperuser {
+		return true, nil
+	}
+	if credential.AssetID == nil {
+		return false, nil
+	}
+	var asset models.Asset
+	if err := s.repository.DB().WithContext(ctx).First(&asset, *credential.AssetID).Error; err != nil {
+		return false, nil
+	}
+	if asset.CreatedBy != nil && *asset.CreatedBy == userID {
+		return true, nil
+	}
+	if asset.GroupID != nil {
+		var count int64
+		if err := s.repository.DB().WithContext(ctx).Table("user_asset_groups").
+			Where("user_id = ? AND group_id = ?", userID, *asset.GroupID).
+			Count(&count).Error; err != nil {
+			return false, err
+		}
+		return count > 0, nil
+	}
+	return false, nil
 }
 
 func (s *Service) Update(
@@ -178,13 +256,13 @@ func (s *Service) Delete(
 
 func validateCredential(credentialType string, secret string) error {
 	allowed := map[string]bool{
-		"ssh_password":   true,
+		"ssh_password":    true,
 		"ssh_private_key": true,
-		"ssh_passphrase": true,
-		"panel_api_key":  true,
-		"panel_password": true,
-		"cdn_api_key":    true,
-		"rdp_password":   true,
+		"ssh_passphrase":  true,
+		"panel_api_key":   true,
+		"panel_password":  true,
+		"cdn_api_key":     true,
+		"rdp_password":    true,
 	}
 
 	if !allowed[credentialType] {

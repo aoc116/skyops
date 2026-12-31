@@ -34,6 +34,6 @@ func (s *Server) attachMonitor(
 		return user.Status == 1 && user.IsSuperuser, nil
 	}
 	handler := monitor.NewHandler(scheduler, store, assets, permissions, global)
-	monitor.RegisterRoutes(s.engine, s.jwtManager, permissions, handler)
+	monitor.RegisterRoutes(s.engine, s.jwtManager, s.authService, permissions, handler)
 	return scheduler.Close, nil
 }

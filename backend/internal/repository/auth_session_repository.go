@@ -130,6 +130,20 @@ func (r *AuthSessionRepository) RevokeAll(
 		Update("revoked_at", time.Now().UTC()).Error
 }
 
+func (r *AuthSessionRepository) GetActiveByID(
+	ctx context.Context,
+	id uuid.UUID,
+) (*models.AuthSession, error) {
+	var session models.AuthSession
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND revoked_at IS NULL AND expires_at > NOW()", id).
+		First(&session).Error
+	if err != nil {
+		return nil, err
+	}
+	return &session, nil
+}
+
 func (r *AuthSessionRepository) GetByID(
 	ctx context.Context,
 	id uuid.UUID,

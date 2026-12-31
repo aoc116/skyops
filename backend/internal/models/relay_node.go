@@ -38,6 +38,14 @@ type RelayNode struct {
 
 	TLSCAPEM string `gorm:"column:tls_ca_pem;type:text;not null;default:''" json:"-"`
 
+	TLSClientCertPEM string `gorm:"column:tls_client_cert_pem;type:text;not null;default:''" json:"-"`
+
+	TLSClientKeyPEM string `gorm:"column:tls_client_key_pem;type:text;not null;default:''" json:"-"`
+
+	RequireMTLS bool `gorm:"column:require_mtls;not null;default:true" json:"require_mtls"`
+
+	AllowedSourceCIDRs string `gorm:"column:allowed_source_cidrs;type:text;not null;default:''" json:"allowed_source_cidrs"`
+
 	Status int16 `gorm:"not null;default:1" json:"status"`
 
 	HealthStatus string `gorm:"size:32;not null;default:unknown" json:"health_status"`

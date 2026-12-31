@@ -18,16 +18,16 @@ const (
 )
 
 var (
-	ErrInvalidMasterKey = errors.New("invalid master key")
+	ErrInvalidMasterKey  = errors.New("invalid master key")
 	ErrInvalidCiphertext = errors.New("invalid ciphertext")
 	ErrAuthentication    = errors.New("ciphertext authentication failed")
 )
 
 type EncryptionContext struct {
-	CredentialID int64
-	AssetID      int64
+	CredentialID   int64
+	AssetID        int64
 	CredentialType string
-	KeyVersion   int16
+	KeyVersion     int16
 }
 
 type AESGCM struct {
@@ -67,7 +67,7 @@ func LoadMasterKey(value string) ([]byte, error) {
 		)
 
 	default:
-		key = []byte(value)
+		return nil, fmt.Errorf("%w: MASTER_KEY must use hex: or base64: prefix", ErrInvalidMasterKey)
 	}
 
 	if err != nil {
@@ -79,6 +79,47 @@ func LoadMasterKey(value string) ([]byte, error) {
 	}
 
 	return key, nil
+}
+
+func (a *AESGCM) EncryptBlob(plaintext []byte, aad string) ([]byte, []byte, error) {
+	if a == nil {
+		return nil, nil, ErrInvalidMasterKey
+	}
+	block, err := aes.NewCipher(a.key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create AES cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCMWithNonceSize(block, GCMNonceSize)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create GCM: %w", err)
+	}
+	nonce := make([]byte, GCMNonceSize)
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, nil, fmt.Errorf("generate nonce: %w", err)
+	}
+	return gcm.Seal(nil, nonce, plaintext, []byte(aad)), nonce, nil
+}
+
+func (a *AESGCM) DecryptBlob(ciphertext, nonce []byte, aad string) ([]byte, error) {
+	if a == nil {
+		return nil, ErrInvalidMasterKey
+	}
+	if len(nonce) != GCMNonceSize || len(ciphertext) < 16 {
+		return nil, ErrInvalidCiphertext
+	}
+	block, err := aes.NewCipher(a.key)
+	if err != nil {
+		return nil, fmt.Errorf("create AES cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCMWithNonceSize(block, GCMNonceSize)
+	if err != nil {
+		return nil, fmt.Errorf("create GCM: %w", err)
+	}
+	plaintext, err := gcm.Open(nil, nonce, ciphertext, []byte(aad))
+	if err != nil {
+		return nil, ErrAuthentication
+	}
+	return plaintext, nil
 }
 
 func (a *AESGCM) Encrypt(

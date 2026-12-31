@@ -384,7 +384,7 @@ function buildWebSocketURL(ticket: string): string {
 
   url.pathname = '/ws/terminal'
   url.search = ''
-  url.searchParams.set('ticket', ticket)
+  url.hash = ''
 
   return url.toString()
 }
@@ -424,6 +424,8 @@ async function connectTerminal(): Promise<void> {
 
     ws.onopen = () => {
       if (socket.value !== ws) return
+
+      ws.send(JSON.stringify({ type: 'auth', ticket: ticket.ticket }))
 
       connected.value = true
       connecting.value = false

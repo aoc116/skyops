@@ -7,10 +7,10 @@ import (
 
 func testEncryptionContext() EncryptionContext {
 	return EncryptionContext{
-		CredentialID: 1001,
-		AssetID:      2001,
+		CredentialID:   1001,
+		AssetID:        2001,
 		CredentialType: "ssh_password",
-		KeyVersion:   1,
+		KeyVersion:     1,
 	}
 }
 
@@ -110,12 +110,7 @@ func TestAESGCMRejectCiphertextTampering(t *testing.T) {
 func TestLoadMasterKey(t *testing.T) {
 	raw := bytes.Repeat([]byte{0x44}, AESKeySize)
 
-	key, err := LoadMasterKey(string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !bytes.Equal(key, raw) {
-		t.Fatal("raw key mismatch")
+	if _, err := LoadMasterKey(string(raw)); err == nil {
+		t.Fatal("unprefixed master key must be rejected")
 	}
 }

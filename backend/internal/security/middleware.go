@@ -12,11 +12,16 @@ import (
 )
 
 const (
-	ContextUserID   = "auth_user_id"
-	ContextUsername = "auth_username"
-	ContextRoles    = "auth_roles"
-	ContextClaims   = "auth_claims"
+	ContextUserID    = "auth_user_id"
+	ContextUsername  = "auth_username"
+	ContextRoles     = "auth_roles"
+	ContextClaims    = "auth_claims"
+	ContextSessionID = "auth_session_id"
 )
+
+type SessionGuard interface {
+	ValidateAccessSession(ctx context.Context, userID int64, sessionID string) error
+}
 
 type PermissionChecker interface {
 	HasPermission(
@@ -42,9 +47,14 @@ type AuditRecord struct {
 	UserAgent     string
 	Result        string
 	DurationMS    int64
+	Detail        map[string]any
 }
 
 func JWTAuth(manager *JWTManager) gin.HandlerFunc {
+	return JWTAuthWithSession(manager, nil)
+}
+
+func JWTAuthWithSession(manager *JWTManager, guard SessionGuard) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if manager == nil {
 			response.ServiceUnavailable(c, "authentication unavailable")
@@ -69,10 +79,19 @@ func JWTAuth(manager *JWTManager) gin.HandlerFunc {
 			return
 		}
 
+		if guard != nil {
+			if err := guard.ValidateAccessSession(c.Request.Context(), claims.UserID, claims.SessionID); err != nil {
+				response.Unauthorized(c, "invalid or expired token")
+				c.Abort()
+				return
+			}
+		}
+
 		c.Set(ContextUserID, claims.UserID)
 		c.Set(ContextUsername, claims.Username)
 		c.Set(ContextRoles, claims.Roles)
 		c.Set(ContextClaims, claims)
+		c.Set(ContextSessionID, claims.SessionID)
 
 		c.Next()
 	}
@@ -176,7 +195,9 @@ func AuditMiddleware(
 			(strings.HasPrefix(requestPath, "/api/v1/remote/") ||
 				strings.HasPrefix(requestPath, "/api/v1/panels/") ||
 				strings.HasPrefix(requestPath, "/api/v1/cdn/")) {
-			return
+			if !c.GetBool("force_http_audit") {
+				return
+			}
 		}
 
 		status := c.Writer.Status()

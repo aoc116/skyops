@@ -33,9 +33,12 @@ export interface LoginRequest {
 }
 
 export interface LoginResponse extends Partial<TokenPair> {
-  access_token: string
+  access_token?: string
   refresh_token?: string
   user?: UserInfo
+  tokens?: TokenPair
+  mfa_required?: boolean
+  mfa_token?: string
 }
 
 export interface ChangePasswordRequest {
@@ -447,8 +450,20 @@ export const authAPI = {
     })
   },
 
+  verifyMFA(mfaToken: string, code: string) {
+    return apiPost<LoginResponse>('/auth/mfa/verify', {
+      mfa_token: mfaToken,
+      code
+    }, {
+      skipAuth: true,
+      skipRefresh: true
+    })
+  },
+
   logout() {
-    return apiPost<void>('/auth/logout')
+    return apiPost<void>('/auth/logout', {
+      refresh_token: ''
+    })
   },
 
   refresh(refreshToken: string) {

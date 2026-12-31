@@ -15,6 +15,8 @@ TLS_LISTEN_PORT="4823"
 
 TLS_CERT=""
 TLS_KEY=""
+CLIENT_CA=""
+ALLOW_SOURCES="${RELAY_ALLOWED_SOURCES:-}"
 
 INSTALL_DIR="/opt/xiagaoxiagmu/guacd"
 
@@ -64,6 +66,8 @@ Options:
   --listen-port PORT
   --tls-cert FILE
   --tls-key FILE
+  --client-ca FILE
+  --allow-sources CIDR[,CIDR...]
   --version VERSION
   --help
 
@@ -105,6 +109,14 @@ parse_args() {
                 ;;
             --tls-key)
                 TLS_KEY="${2:?missing TLS private key}"
+                shift 2
+                ;;
+            --client-ca)
+                CLIENT_CA="${2:?missing client CA}"
+                shift 2
+                ;;
+            --allow-sources)
+                ALLOW_SOURCES="${2:?missing allowlist}"
                 shift 2
                 ;;
             --version)
@@ -162,6 +174,9 @@ validate_args() {
               "$TLS_LISTEN_ADDRESS" == "::1" ]]; then
             fail "Relay TLS listener must not be loopback-only"
         fi
+
+        [[ -n "$ALLOW_SOURCES" ]] ||
+            fail "Relay mode requires --allow-sources or RELAY_ALLOWED_SOURCES"
     fi
 }
 
@@ -500,6 +515,27 @@ install_stunnel_unit() {
         "$TLS_KEY" \
         "$installed_key"
 
+    local client_ca_file="${TLS_CERT_DIR}/client-ca.pem"
+    if [[ -n "$CLIENT_CA" ]]; then
+        install -o root -g guacd -m 0644 "$CLIENT_CA" "$client_ca_file"
+    elif [[ ! -f "$client_ca_file" ]]; then
+        openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
+            -subj "/CN=xiagaoxiagmu-relay-client-ca" \
+            -keyout "${TLS_CERT_DIR}/client-ca.key" \
+            -out "$client_ca_file"
+        chmod 0640 "${TLS_CERT_DIR}/client-ca.key"
+        openssl req -newkey rsa:3072 -nodes -sha256 \
+            -subj "/CN=xiagaoxiagmu-control-plane" \
+            -keyout "${TLS_CERT_DIR}/client.key" \
+            -out "${TLS_CERT_DIR}/client.csr"
+        openssl x509 -req -in "${TLS_CERT_DIR}/client.csr" \
+            -CA "$client_ca_file" -CAkey "${TLS_CERT_DIR}/client-ca.key" \
+            -CAcreateserial -days 825 -sha256 \
+            -out "${TLS_CERT_DIR}/client.pem"
+        chmod 0640 "${TLS_CERT_DIR}/client.key"
+        log "Generated relay mTLS client materials in ${TLS_CERT_DIR}"
+    fi
+
     cat > "$TLS_CONFIG_FILE" <<EOF
 foreground = yes
 pid = /run/guacd-relay-tls.pid
@@ -513,10 +549,25 @@ connect = 127.0.0.1:${GUACD_PORT}
 
 cert = ${installed_cert}
 key = ${installed_key}
-
+CAfile = ${client_ca_file}
+verify = 2
 sslVersionMin = TLSv1.2
 TIMEOUTclose = 0
 EOF
+
+    IFS=',' read -r -a sources <<< "$ALLOW_SOURCES"
+    if command -v iptables >/dev/null 2>&1; then
+        iptables -C INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j XIAG_RELAY 2>/dev/null ||
+            iptables -N XIAG_RELAY 2>/dev/null || true
+        iptables -F XIAG_RELAY 2>/dev/null || true
+        for cidr in "${sources[@]}"; do
+            [[ -n "$cidr" ]] || continue
+            iptables -A XIAG_RELAY -s "$cidr" -j ACCEPT
+        done
+        iptables -A XIAG_RELAY -j DROP
+        iptables -C INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j XIAG_RELAY 2>/dev/null ||
+            iptables -I INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j XIAG_RELAY
+    fi
 
     chmod 0640 "$TLS_CONFIG_FILE"
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -117,36 +118,10 @@ type rdpResizeMessage struct {
 var rdpUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-
-		if origin == "" {
-			return true
-		}
-
-		return origin == "http://"+r.Host ||
-			origin == "https://"+r.Host
-	},
+	CheckOrigin:     checkWebSocketOrigin,
 }
 
 func (h *RDPHandler) WebSocketRDP(c *gin.Context) {
-	rawTicket := c.Query("ticket")
-
-	if rawTicket == "" || len(rawTicket) > 128 {
-		rdpHTTPError(c, http.StatusUnauthorized, "invalid RDP ticket")
-		return
-	}
-
-	ticket, err := h.service.ConsumeTicket(rawTicket)
-
-	if err != nil {
-		rdpHTTPError(c, http.StatusUnauthorized, "RDP ticket expired or consumed")
-		return
-	}
-
-	ctx, cancel := context.WithCancel(c.Request.Context())
-	defer cancel()
-
 	ws, err := rdpUpgrader.Upgrade(
 		c.Writer,
 		c.Request,
@@ -159,7 +134,44 @@ func (h *RDPHandler) WebSocketRDP(c *gin.Context) {
 
 	defer ws.Close()
 
+	rawTicket := strings.TrimSpace(c.Query("ticket"))
+	if rawTicket == "" {
+		_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, payload, readErr := ws.ReadMessage()
+		if readErr != nil {
+			return
+		}
+		var hello struct {
+			Type   string `json:"type"`
+			Ticket string `json:"ticket"`
+		}
+		if json.Unmarshal(payload, &hello) != nil {
+			rawTicket = strings.TrimSpace(string(payload))
+		} else {
+			rawTicket = strings.TrimSpace(hello.Ticket)
+		}
+	}
+
+	if rawTicket == "" || len(rawTicket) > 128 {
+		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "unauthorized"), time.Now().Add(time.Second))
+		return
+	}
+
+	ticket, err := h.service.ConsumeTicket(rawTicket)
+
+	if err != nil {
+		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "unauthorized"), time.Now().Add(time.Second))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Hour)
+	defer cancel()
+
 	ws.SetReadLimit(16 << 20)
+	_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
 
 	stream, _, err := h.service.OpenSession(
 		ctx,

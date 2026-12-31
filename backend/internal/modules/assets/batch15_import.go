@@ -63,20 +63,24 @@ func (s *Service) Batch15AllowedAssetIDs(ctx context.Context, userID int64, ids 
 	if user == nil || user.Status != 1 {
 		return []int64{}, nil
 	}
-	global := user.IsSuperuser
-	if !global && s.roles != nil {
-		global, err = s.roles.HasPermission(ctx, userID, "assets.read")
+	if user.IsSuperuser {
+		var rows []struct{ ID int64 }
+		err = s.assets.DB().WithContext(ctx).Raw("SELECT id FROM assets WHERE id IN ? AND deleted_at IS NULL", ids).Scan(&rows).Error
 		if err != nil {
 			return nil, err
 		}
+		out := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, row.ID)
+		}
+		return out, nil
 	}
 	var rows []struct{ ID int64 }
-	q := s.assets.DB().WithContext(ctx)
-	if global {
-		err = q.Raw("SELECT id FROM assets WHERE id IN ? AND deleted_at IS NULL", ids).Scan(&rows).Error
-	} else {
-		err = q.Raw("SELECT id FROM assets WHERE id IN ? AND deleted_at IS NULL AND created_by=?", ids, userID).Scan(&rows).Error
-	}
+	err = s.assets.DB().WithContext(ctx).Raw(`
+		SELECT id FROM assets
+		WHERE id IN ? AND deleted_at IS NULL
+		  AND (created_by = ? OR group_id IN (SELECT group_id FROM user_asset_groups WHERE user_id = ?))
+	`, ids, userID, userID).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}

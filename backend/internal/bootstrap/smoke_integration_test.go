@@ -192,8 +192,8 @@ func TestProductionSmoke(t *testing.T) {
 		t.Fatalf("second migration pass failed: %v", err)
 	}
 	var applied int64
-	if err := db.Table("schema_migrations").Count(&applied).Error; err != nil || applied < 12 {
-		t.Fatalf("expected at least twelve applied migrations, got %d", applied)
+	if err := db.Table("schema_migrations").Count(&applied).Error; err != nil || applied < 13 {
+		t.Fatalf("expected at least thirteen applied migrations, got %d", applied)
 	}
 	// Keep the smoke HTTP flow free of background probes against documentation
 	// TEST-NET addresses. Monitor unit/integration tests cover enabled sweeps.
@@ -224,7 +224,8 @@ func TestProductionSmoke(t *testing.T) {
 	}
 
 	t.Setenv("MASTER_KEY", "base64:"+base64.StdEncoding.EncodeToString(randomBytes(t, 32)))
-	t.Setenv("JWT_SECRET", hex.EncodeToString(randomBytes(t, 48)))
+	t.Setenv("JWT_SECRET", "hex:"+hex.EncodeToString(randomBytes(t, 48)))
+	t.Setenv("SSH_KNOWN_HOSTS", filepath.Join(t.TempDir(), "known_hosts"))
 	t.Setenv("BOOTSTRAP_ADMIN_USERNAME", username)
 	t.Setenv("BOOTSTRAP_ADMIN_EMAIL", email)
 	t.Setenv("BOOTSTRAP_ADMIN_PASSWORD", "")

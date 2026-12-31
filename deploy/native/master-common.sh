@@ -201,7 +201,7 @@ make_env() {
     chmod 0600 "$tmp"
     cat >"$tmp" <<ENV
 MASTER_KEY=base64:$master
-JWT_SECRET=$jwt
+JWT_SECRET=hex:$jwt
 DATABASE_URL=postgres://$DB_USER:$dbpw@127.0.0.1:5432/$DB_NAME?sslmode=disable
 DB_HOST=127.0.0.1
 DB_PORT=5432
@@ -228,7 +228,11 @@ SERVER_PORT=$BACKEND_PORT
 CONFIG_PATH=$STATE/configs/config.yaml
 CONFIG_FILE=$STATE/configs/config.yaml
 MIGRATION_DIR=$ROOT/current/migrations
+SSH_KNOWN_HOSTS=$STATE/known_hosts
+SSH_HOST_KEY_POLICY=tofu
+TRUSTED_PROXIES=127.0.0.1,::1
 ENV
+    install -o "$APP_USER" -g "$(id -gn "$APP_USER")" -m 0600 /dev/null "$STATE/known_hosts"
     mv -T "$tmp" "$ENV_FILE"
     load_env
 }
@@ -365,6 +369,7 @@ build_release() {
         cd "$1/src/backend"
         go build -trimpath -mod=readonly -o "$1/out/server" ./cmd/server
         go build -trimpath -mod=readonly -o "$1/out/initadmin" ./cmd/initadmin
+        go build -trimpath -mod=readonly -o "$1/out/rewrap" ./cmd/rewrap
         cd "$1/src/frontend"
         if [[ -f package-lock.json ]]; then npm ci --no-audit --no-fund
         else npm install --no-audit --no-fund; fi
@@ -373,7 +378,7 @@ build_release() {
     ' bash "$STAGING"
     RELEASE="$ROOT/releases/$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
     install -d -m 0755 "$RELEASE" "$RELEASE/frontend" "$RELEASE/migrations"
-    install -m 0755 "$STAGING/out/server" "$STAGING/out/initadmin" "$RELEASE/"
+    install -m 0755 "$STAGING/out/server" "$STAGING/out/initadmin" "$STAGING/out/rewrap" "$RELEASE/"
     cp -a "$STAGING/src/frontend/dist/." "$RELEASE/frontend/"
     # Do not accept symlinks in published static files or migration inputs.
     if find "$RELEASE/frontend" "$STAGING/src/backend/migrations" -type l -print -quit | grep -q .; then
@@ -420,7 +425,7 @@ health_check() {
     local url=$1 tries=${2:-45} body i
     for ((i=0; i<tries; i++)); do
         if body=$(curl --noproxy '*' -fsS --connect-timeout 2 --max-time 4 "$url" 2>/dev/null) &&
-            printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d.get("data") or {}; sys.exit(0 if d.get("code")==0 and v.get("status")=="healthy" and v.get("database")=="connected" else 1)' 2>/dev/null; then
+            printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d.get("data") or {}; sys.exit(0 if d.get("code")==0 and v.get("status")=="healthy" else 1)' 2>/dev/null; then
             return 0
         fi
         sleep 2
@@ -489,7 +494,7 @@ NGINX
     fi
     [[ ! -e $file && ! -e $inc ]] || die "已有本站点配置；请先人工核对，脚本不覆盖"
     cat >"$inc" <<NGINX
-client_max_body_size 1g;
+client_max_body_size 110m;
 location = /healthz {
     allow 127.0.0.1;
     deny all;
@@ -503,6 +508,8 @@ location /api/ {
     proxy_set_header X-Real-IP \$remote_addr;
     proxy_set_header X-Forwarded-For \$remote_addr;
     proxy_set_header X-Forwarded-Proto \$scheme;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'" always;
     proxy_request_buffering off;
     proxy_buffering off;
     proxy_read_timeout 900s;

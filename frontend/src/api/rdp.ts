@@ -91,7 +91,6 @@ export const rdpAPI = {
     base.pathname = '/ws/rdp'
     base.search = ''
     base.hash = ''
-    base.searchParams.set('ticket', ticket)
 
     return base.toString()
   }

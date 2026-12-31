@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -166,6 +167,10 @@ func (s *Service) withProvider(
 	if authMode != provider.AuthNone &&
 		parsedBaseURL.Scheme != "https" {
 		return errors.New("CDN API credentials require HTTPS")
+	}
+
+	if authMode == provider.AuthQuery && strings.EqualFold(os.Getenv("APP_ENV"), "production") {
+		return errors.New("SKYCDN query-string credentials are disabled in production")
 	}
 
 	authHeader := metadataString(asset.Metadata, "auth_header")
@@ -710,6 +715,7 @@ func (s *Service) writeAudit(
 			RequestMethod: "CDN",
 			RequestPath:   "/api/v1/cdn",
 			Result:        result,
+			Detail:        map[string]any{"asset_id": assetID, "action": action},
 		},
 	)
 }

@@ -270,6 +270,27 @@ func (c *Client) dialRemoteTLS(
 		tlsConfig.RootCAs = pool
 	}
 
+	if node.RequireMTLS || node.TLSClientCertPEM != "" || os.Getenv("GUACD_CLIENT_CERT_FILE") != "" {
+		certPEM := []byte(node.TLSClientCertPEM)
+		keyPEM := []byte(node.TLSClientKeyPEM)
+		if len(certPEM) == 0 || len(keyPEM) == 0 {
+			var err error
+			certPEM, err = os.ReadFile(strings.TrimSpace(os.Getenv("GUACD_CLIENT_CERT_FILE")))
+			if err != nil {
+				return nil, errors.New("relay mTLS client certificate is required")
+			}
+			keyPEM, err = os.ReadFile(strings.TrimSpace(os.Getenv("GUACD_CLIENT_KEY_FILE")))
+			if err != nil {
+				return nil, errors.New("relay mTLS client key is required")
+			}
+		}
+		certificate, err := tls.X509KeyPair(certPEM, keyPEM)
+		if err != nil {
+			return nil, errors.New("invalid relay mTLS client certificate")
+		}
+		tlsConfig.Certificates = []tls.Certificate{certificate}
+	}
+
 	pinnedAddress := net.JoinHostPort(
 		resolvedIP.String(),
 		strconv.Itoa(node.Port),

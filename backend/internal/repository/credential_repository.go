@@ -18,6 +18,10 @@ func NewCredentialRepository(db *gorm.DB) *CredentialRepository {
 	return &CredentialRepository{db: db}
 }
 
+func (r *CredentialRepository) DB() *gorm.DB {
+	return r.db
+}
+
 func (r *CredentialRepository) CreateEncrypted(
 	ctx context.Context,
 	credential *models.Credential,
