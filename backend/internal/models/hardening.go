@@ -32,10 +32,12 @@ type HardeningPolicy struct {
 
 	Enabled bool `gorm:"not null;default:true" json:"enabled"`
 
+	IsDefault bool `gorm:"not null;default:false" json:"is_default"`
+
 	DefaultSSHPort int `gorm:"not null;default:2222" json:"default_ssh_port"`
 	DefaultRDPPort int `gorm:"not null;default:3390" json:"default_rdp_port"`
 
-	AllowedCIDRs json.RawMessage `gorm:"type:jsonb;not null;default:'[]'" json:"allowed_cidrs"`
+	AllowedCIDRs json.RawMessage `gorm:"column:allowed_cidrs;type:jsonb;not null;default:'[]'" json:"allowed_cidrs"`
 
 	RepairSSHLogin bool `gorm:"not null;default:true" json:"repair_ssh_login"`
 
@@ -82,7 +84,7 @@ type HardeningJob struct {
 	OriginalPort int `gorm:"not null" json:"original_port"`
 	TargetPort   int `gorm:"not null" json:"target_port"`
 
-	AllowedCIDRs json.RawMessage `gorm:"type:jsonb;not null;default:'[]'" json:"allowed_cidrs"`
+	AllowedCIDRs json.RawMessage `gorm:"column:allowed_cidrs;type:jsonb;not null;default:'[]'" json:"allowed_cidrs"`
 
 	PolicyID *int64 `json:"policy_id"`
 

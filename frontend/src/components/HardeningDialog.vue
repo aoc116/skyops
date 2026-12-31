@@ -489,6 +489,11 @@
           :rows="8"
         />
 
+        <HardeningConfirmReceipt
+          v-model="batch15ConfirmReceipt"
+          :expires-at="batch15ReceiptExpiresAt"
+        />
+
         <div class="script-actions">
           <el-button
             type="primary"
@@ -574,6 +579,8 @@ import {
 } from '../api/hardening'
 
 import { getErrorMessage } from '../api/http'
+import { manualConfirmPayload } from '../api/batch15'
+import HardeningConfirmReceipt from './HardeningConfirmReceipt.vue'
 
 interface HardeningAsset {
   id: number
@@ -628,6 +635,13 @@ const selectedPolicy = ref<HardeningPolicy>()
 const job = ref<HardeningJob>()
 
 const scriptResult = ref<WindowsScriptResponse>()
+const batch15ConfirmReceipt = ref('')
+const batch15ReceiptExpiresAt = ref<string | null>(null)
+
+function clearBatch15Receipt(): void {
+  batch15ConfirmReceipt.value = ''
+  batch15ReceiptExpiresAt.value = null
+}
 
 const cidrInput = ref('')
 const passwordRules = ref<string[]>([
@@ -979,6 +993,8 @@ async function generateWindowsScript(): Promise<void> {
   )
 
   scriptResult.value = result
+  clearBatch15Receipt()
+  batch15ReceiptExpiresAt.value = result.confirm_token_expires_at || null
   await refreshHistory()
 
   const created = history.value.find(
@@ -1063,13 +1079,16 @@ async function verifyManualWindows(): Promise<void> {
   try {
     const result = await hardeningAPI.verifyConfirm(
       job.value.id,
-      {
-        password_changed: false,
-        device_confirmed: true
-      }
+      manualConfirmPayload(
+        {
+          password_changed: false
+        },
+        batch15ConfirmReceipt.value
+      )
     )
 
     job.value = result
+    clearBatch15Receipt()
 
     if (result.status === 'confirmed') {
       stopCountdown()
@@ -1079,7 +1098,7 @@ async function verifyManualWindows(): Promise<void> {
 
     await refreshHistory()
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    ElMessage.warning(error instanceof Error ? error.message : getErrorMessage(error))
   } finally {
     verifying.value = false
   }
@@ -1145,6 +1164,7 @@ async function refreshHistory(): Promise<void> {
 
 function selectHistoryJob(value: HardeningJob): void {
   job.value = value
+  clearBatch15Receipt()
   activeTab.value = 'progress'
 
   if (value.rollback_available) {
@@ -1209,6 +1229,7 @@ function formatDate(value?: string | null): string {
 function resetForNewJob(): void {
   job.value = undefined
   scriptResult.value = undefined
+  clearBatch15Receipt()
   activeTab.value = 'config'
   stopCountdown()
 }
@@ -1216,6 +1237,7 @@ function resetForNewJob(): void {
 function cleanup(): void {
   stopCountdown()
   form.password = ''
+  clearBatch15Receipt()
 }
 
 onBeforeUnmount(() => {

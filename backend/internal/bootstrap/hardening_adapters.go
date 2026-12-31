@@ -317,69 +317,83 @@ func (c hardeningCommitter) CommitConfirmedHardening(
 	jobID int64,
 ) error {
 	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if updatePassword {
-			var credential models.Credential
-			if err := tx.First(&credential, credentialID).Error; err != nil {
-				return err
-			}
+		return c.CommitConfirmedHardeningTx(ctx, tx, assetID, credentialID, targetPort, newPassword, updatePassword, jobID)
+	})
+}
 
-			ciphertext, nonce, err := c.encryptor.Encrypt(newPassword, security.EncryptionContext{
-				CredentialID:   credential.ID,
-				AssetID:        assetID,
-				CredentialType: credential.CredentialType,
-				KeyVersion:     credential.KeyVersion,
-			})
-			if err != nil {
-				return err
-			}
-
-			if err := tx.Model(&models.Credential{}).
-				Where("id = ?", credentialID).
-				Updates(map[string]any{
-					"ciphertext": ciphertext,
-					"nonce":      nonce,
-					"updated_at": time.Now().UTC(),
-				}).Error; err != nil {
-				return err
-			}
+func (c hardeningCommitter) CommitConfirmedHardeningTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	assetID int64,
+	credentialID int64,
+	targetPort int,
+	newPassword []byte,
+	updatePassword bool,
+	jobID int64,
+) error {
+	tx = tx.WithContext(ctx)
+	if updatePassword {
+		var credential models.Credential
+		if err := tx.First(&credential, credentialID).Error; err != nil {
+			return err
 		}
 
-		if err := tx.Model(&models.Asset{}).
-			Where("id = ?", assetID).
+		ciphertext, nonce, err := c.encryptor.Encrypt(newPassword, security.EncryptionContext{
+			CredentialID:   credential.ID,
+			AssetID:        assetID,
+			CredentialType: credential.CredentialType,
+			KeyVersion:     credential.KeyVersion,
+		})
+		if err != nil {
+			return err
+		}
+
+		if err := tx.Model(&models.Credential{}).
+			Where("id = ?", credentialID).
 			Updates(map[string]any{
-				"port":       targetPort,
+				"ciphertext": ciphertext,
+				"nonce":      nonce,
 				"updated_at": time.Now().UTC(),
 			}).Error; err != nil {
 			return err
 		}
+	}
 
-		now := time.Now().UTC()
-		updates := map[string]any{
-			"status":             models.HardeningConfirmed,
-			"credential_synced":  true,
-			"asset_port_synced":  true,
-			"rollback_available": false,
-			"confirmed_at":       now,
-			"finished_at":        now,
-			"updated_at":         now,
-			"error_message":      "",
-		}
-		if updatePassword {
-			updates["password_changed"] = true
-		}
+	if err := tx.Model(&models.Asset{}).
+		Where("id = ?", assetID).
+		Updates(map[string]any{
+			"port":       targetPort,
+			"updated_at": time.Now().UTC(),
+		}).Error; err != nil {
+		return err
+	}
 
-		result := tx.Model(&models.HardeningJob{}).
-			Where("id = ?", jobID).
-			Updates(updates)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return repository.ErrHardeningJobNotFound
-		}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"status":             models.HardeningConfirmed,
+		"credential_synced":  true,
+		"asset_port_synced":  true,
+		"rollback_available": false,
+		"confirmed_at":       now,
+		"finished_at":        now,
+		"updated_at":         now,
+		"error_message":      "",
+	}
+	if updatePassword {
+		updates["password_changed"] = true
+	}
 
-		return nil
-	})
+	result := tx.Model(&models.HardeningJob{}).
+		Where("id = ?", jobID).
+		Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return repository.ErrHardeningJobNotFound
+	}
+
+	return nil
 }
 
 func metadataText(metadata map[string]any, key string) string {

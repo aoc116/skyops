@@ -93,6 +93,8 @@ type VerifyConfirmRequest struct {
 	PasswordChanged bool `json:"password_changed"`
 
 	DeviceConfirmed bool `json:"device_confirmed"`
+
+	ConfirmToken string `json:"confirm_token"`
 }
 
 type HardeningPolicyResponse struct {
@@ -177,6 +179,8 @@ type WindowsScriptResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 
 	Instructions string `json:"instructions"`
+
+	ConfirmTokenExpiresAt time.Time `json:"confirm_token_expires_at"`
 }
 
 func toHardeningJobResponse(

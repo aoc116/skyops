@@ -13,8 +13,10 @@ import (
 	"unicode/utf16"
 
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/models"
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/modules/batch15"
 	"github.com/aoc116/xiagaoxiagmu/backend/internal/repository"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 var (
@@ -129,6 +131,16 @@ type HardeningAudit interface {
 type HardeningCommitter interface {
 	CommitConfirmedHardening(
 		ctx context.Context,
+		assetID int64,
+		credentialID int64,
+		targetPort int,
+		newPassword []byte,
+		updatePassword bool,
+		jobID int64,
+	) error
+	CommitConfirmedHardeningTx(
+		ctx context.Context,
+		tx *gorm.DB,
 		assetID int64,
 		credentialID int64,
 		targetPort int,
@@ -984,14 +996,26 @@ func (s *Service) GenerateWindowsScript(
 
 	script := "$EmbeddedPayload = '" + string(plan.Payload) + "'\n" + string(plan.Script)
 
+	var issued Batch15ManualScript
+	if err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var issueErr error
+		issued, issueErr = IssueBatch15ManualScript(ctx, tx, job.ID, script)
+		return issueErr
+	}); err != nil {
+		return nil, err
+	}
+	script = issued.Script
+	sum := sha256Sum([]byte(script))
+
 	response := &WindowsScriptResponse{
-		JobID:           job.ID,
-		Script:          script,
-		ScriptHash:      plan.ScriptHash,
-		TargetPort:      targetPort,
-		WatchdogSeconds: watchdog,
-		ExpiresAt:       time.Now().UTC().Add(time.Duration(watchdog) * time.Second),
-		Instructions:    "请保持现有 RDP 会话，执行脚本后通过新端口验证，再执行设备端确认。密码修改不会随端口回滚。",
+		JobID:                 job.ID,
+		Script:                script,
+		ScriptHash:            fmt.Sprintf("%x", sum),
+		TargetPort:            targetPort,
+		WatchdogSeconds:       watchdog,
+		ExpiresAt:             time.Now().UTC().Add(time.Duration(watchdog) * time.Second),
+		Instructions:          "请保持现有 RDP 会话，执行脚本后通过新端口验证，再执行设备端确认。密码修改不会随端口回滚。",
+		ConfirmTokenExpiresAt: issued.ConfirmTokenExpiresAt,
 	}
 
 	s.writeAudit(ctx, operatorID, assetID, "hardening.windows.script", "success", map[string]any{
@@ -1032,6 +1056,63 @@ func (s *Service) VerifyAndConfirm(
 	asset, err := s.assets.GetHardeningAsset(ctx, job.AssetID)
 	if err != nil {
 		return nil, err
+	}
+
+	if job.OSType == models.HardeningOSWindows && job.Mode == "rdp_manual" {
+		updatePassword := request.PasswordChanged || job.PasswordChanged
+		password := request.NewPassword
+		confirmErr := ConfirmBatch15Manual(
+			ctx,
+			s.repo.DB(),
+			job.ID,
+			request.ConfirmToken,
+			func(verifyCtx context.Context) error {
+				return s.executor.VerifyRDP(verifyCtx, asset.Host, job.TargetPort, 8*time.Second)
+			},
+			func(finalizeCtx context.Context, tx *gorm.DB) error {
+				current, loadErr := s.repo.GetJob(finalizeCtx, job.ID)
+				if loadErr != nil {
+					return loadErr
+				}
+				if current.AssetID != job.AssetID || current.TargetPort != job.TargetPort ||
+					current.Mode != "rdp_manual" || current.Status != models.HardeningVerifying {
+					return repository.ErrHardeningStateConflict
+				}
+				allowed, accessErr := s.assets.CanAccess(finalizeCtx, operatorID, current.AssetID)
+				if accessErr != nil {
+					return accessErr
+				}
+				if !allowed {
+					return ErrHardeningAccessDenied
+				}
+				return s.committer.CommitConfirmedHardeningTx(
+					finalizeCtx,
+					tx,
+					asset.ID,
+					asset.CredentialID,
+					job.TargetPort,
+					[]byte(password),
+					updatePassword && password != "",
+					job.ID,
+				)
+			},
+		)
+		if confirmErr != nil {
+			if errors.Is(confirmErr, batch15.ErrReceiptInvalid) {
+				return nil, errors.New("invalid, expired or already used confirmation receipt")
+			}
+			return nil, confirmErr
+		}
+		current, loadErr := s.repo.GetJob(ctx, job.ID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		response := toHardeningJobResponse(current)
+		s.writeAudit(ctx, operatorID, job.AssetID, "hardening.verify_confirm", "success", map[string]any{
+			"job_id":      job.ID,
+			"target_port": job.TargetPort,
+		})
+		return &response, nil
 	}
 
 	deviceAlreadyConfirmed := !job.RollbackAvailable
@@ -1085,10 +1166,6 @@ func (s *Service) VerifyAndConfirm(
 				)
 				if err != nil {
 					return nil, fmt.Errorf("Windows device confirmation failed: %w", err)
-				}
-			case "rdp_manual":
-				if !request.DeviceConfirmed {
-					return nil, errors.New("please execute the device-side Confirm command first")
 				}
 			default:
 				return nil, errors.New("unsupported Windows delivery mode")

@@ -192,6 +192,7 @@ func (h *Handler) WindowsScript(c *gin.Context) {
 		return
 	}
 
+	c.Header("Cache-Control", "no-store")
 	hardeningCreated(c, result)
 }
 

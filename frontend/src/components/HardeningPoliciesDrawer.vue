@@ -67,8 +67,15 @@
                     size="small"
                     :type="policy.scope === 'global' ? 'success' : 'info'"
                   >
-                    {{ policy.scope === 'global' ? '全局默认' : '分组策略' }}
+                    {{ policy.scope === 'global' ? '全局策略' : '分组策略' }}
                   </el-tag>
+
+                  <HardeningPolicySetDefaultButton
+                    v-if="canWrite"
+                    :id="policy.id"
+                    :is-default="Boolean(policy.is_default)"
+                    @changed="loadPolicies"
+                  />
 
                   <span v-if="policy.group_name">
                     {{ policy.group_name }}
@@ -93,13 +100,6 @@
                 <el-dropdown-menu>
                   <el-dropdown-item command="edit">
                     编辑模板
-                  </el-dropdown-item>
-
-                  <el-dropdown-item
-                    v-if="policy.scope !== 'global'"
-                    command="default"
-                  >
-                    设为全局默认
                   </el-dropdown-item>
 
                   <el-dropdown-item command="delete" divided>
@@ -388,6 +388,7 @@ import {
   type HardeningPolicy,
   type HardeningPolicyRequest
 } from '../api/hardening'
+import HardeningPolicySetDefaultButton from './HardeningPolicySetDefaultButton.vue'
 
 import { useAuthStore } from '../stores/auth'
 import { getErrorMessage } from '../api/http'
@@ -656,48 +657,6 @@ async function savePolicy(): Promise<void> {
   }
 }
 
-async function setDefault(policy: HardeningPolicy): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      `将「${policy.name}」设为全局默认策略？原有全局默认策略将被替换。`,
-      '设置默认策略',
-      { type: 'warning' }
-    )
-
-    const payload: HardeningPolicyRequest = {
-      name: policy.name,
-      scope: 'global',
-      group_name: '',
-      description: policy.description,
-      enabled: policy.enabled,
-      default_ssh_port: policy.default_ssh_port,
-      default_rdp_port: policy.default_rdp_port,
-      allowed_cidrs: [...policy.allowed_cidrs],
-      repair_ssh_login: policy.repair_ssh_login,
-      change_password: policy.change_password,
-      password_length: policy.password_length,
-      password_require_upper: policy.password_require_upper,
-      password_require_lower: policy.password_require_lower,
-      password_require_digit: policy.password_require_digit,
-      password_require_symbol: policy.password_require_symbol,
-      watchdog_timeout_seconds: policy.watchdog_timeout_seconds
-    }
-
-    await hardeningAPI.policies.update(
-      policy.id,
-      payload
-    )
-
-    ElMessage.success('已设置全局默认策略')
-
-    await loadPolicies()
-
-    emit('changed')
-  } catch {
-    return
-  }
-}
-
 async function deletePolicy(policy: HardeningPolicy): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -724,8 +683,6 @@ function handleCommand(
 ): void {
   if (command === 'edit') {
     openEdit(policy)
-  } else if (command === 'default') {
-    void setDefault(policy)
   } else if (command === 'delete') {
     void deletePolicy(policy)
   }

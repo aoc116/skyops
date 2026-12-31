@@ -448,6 +448,14 @@ if (-not (Test-Path $StateFile)) {
     exit 0
 }
 
+$Mutex = New-Object System.Threading.Mutex($false, ('Global\Xiagaoxiagmu-Hardening-' + $JobID))
+$Locked = $false
+try {
+if (-not $Mutex.WaitOne(15000)) {
+    throw 'Hardening lock busy'
+}
+$Locked = $true
+
 $State = Get-Content $StateFile -Raw | ConvertFrom-Json
 $RegPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
 
@@ -478,6 +486,10 @@ if (-not $Listener) {
 Unregister-ScheduledTask -TaskName $State.TaskName -Confirm:$false -ErrorAction SilentlyContinue
 
 Remove-Item $JobDir -Recurse -Force
+} finally {
+    if ($Locked) { $Mutex.ReleaseMutex() }
+    $Mutex.Dispose()
+}
 '@
 
 Set-Content -Path $RollbackFile -Value $RollbackCode -Encoding UTF8
@@ -489,6 +501,8 @@ param(
     [string]$Action
 )
 
+# BATCH15_RECEIPT_FUNCTION
+
 $ErrorActionPreference = 'Stop'
 $JobDir = $PSScriptRoot
 $StateFile = Join-Path $JobDir 'state.json'
@@ -499,6 +513,15 @@ if (-not (Test-Path $StateFile)) {
 
 $State = Get-Content $StateFile -Raw | ConvertFrom-Json
 $TaskName = [string]$State.TaskName
+$Batch15RollbackTaskName = $TaskName
+$Batch15RollbackTaskPath = '\'
+$Mutex = New-Object System.Threading.Mutex($false, ('Global\Xiagaoxiagmu-Hardening-' + [string]$State.JobID))
+$Locked = $false
+try {
+if (-not $Mutex.WaitOne(15000)) {
+    throw 'Hardening lock busy'
+}
+$Locked = $true
 
 if ($Action -eq 'Confirm') {
     $Listener = Get-NetTCPConnection -State Listen -LocalPort ([int]$State.NewPort) -ErrorAction SilentlyContinue
@@ -506,7 +529,7 @@ if ($Action -eq 'Confirm') {
         throw 'New RDP port is not listening'
     }
 
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
+    # BATCH15_RECEIPT_CONFIRM
 
     $State | Add-Member -NotePropertyName Confirmed -NotePropertyValue $true -Force
     $State | ConvertTo-Json -Depth 8 | Set-Content -Path $StateFile -Encoding UTF8
@@ -525,6 +548,10 @@ if ($Action -eq 'Rollback') {
     Write-Output 'ROLLED_BACK'
     Write-Output 'PASSWORD_ROLLBACK=NO'
     exit 0
+}
+} finally {
+    if ($Locked) { $Mutex.ReleaseMutex() }
+    $Mutex.Dispose()
 }
 '@
 
