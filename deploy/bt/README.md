@@ -96,3 +96,21 @@ done
 ```
 
 前五项应返回 200 和 HTML，无 301 或 302。后两项应返回 404。浏览器没有有效登录态时，SPA 加载后仍可能由登录守卫跳转到登录页。expires 7d 自动产生 max-age=604800，附加 public 后按 HTTP 合并语义生效。静态块重新声明安全头，避免局部 add_header 使上级安全头失效。
+
+## 非 443 HTTPS 端口与 SSH / RDP 握手（Batch 22）
+
+宝塔不会自动把仓库模板同步到现有站点。先备份站点配置，在“网站 → SkyOps 对应站点 → 设置 → 配置文件”中找到实际监听 HTTPS 端口的 server。分别在 `location ^~ /api/` 和 `location ^~ /ws/` 中将原有的 Host 指令替换为以下一行，每个块仅保留一次。
+
+```nginx
+proxy_set_header Host $http_host;
+```
+
+例如浏览器访问 `https://203.88.123.244:18443`，后端应收到 `Host: 203.88.123.244:18443` 和 `Origin: https://203.88.123.244:18443`。不要使用会丢失端口的 `$host`，也不要拼接可能与公网端口不同的 `$server_port`。如有多层反代，每层均须保留原始 Host，不能改写 Origin。若单独配置了 /ws/terminal 或 /ws/rdp，请检查真正命中的 location。
+
+保留证书、监听端口、Upgrade、Connection、`access_log off`、CSP 及转发 IP 设置。不要把整个模板覆盖到现有站点。保存后执行以下命令，或通过宝塔检查并重载 Nginx。
+
+```bash
+/www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload
+```
+
+重开终端或远程桌面，在浏览器开发者工具的网络 → WS 中确认握手为 101。101 仅代表升级成功，后续连接还需要有效票据和可用的远端服务。请勿复制或公开携带票据的请求地址。配置检查失败时恢复备份，不要强制重载。

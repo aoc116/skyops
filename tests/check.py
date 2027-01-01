@@ -19,6 +19,7 @@ for mode in ['native','bt']:
     conf=contents('deploy/'+mode+'/nginx-skyops'+('-bt' if mode=='bt' else '')+'.conf')
     for term in ('Strict-Transport-Security','Content-Security-Policy','root /www/wwwroot/skyops/current/frontend;','client_max_body_size 110m;', 'location ^~ /ws/','access_log off;'):
         assert term in conf
+    assert conf.count('proxy_set_header Host $http_host;') == 2, mode
     assert '$proxy_add_x_forwarded_for' not in conf and conf.count('X-Forwarded-For $remote_addr;')==3
     assert conf.count('{')==conf.count('}')
 with tempfile.TemporaryDirectory() as tmp:

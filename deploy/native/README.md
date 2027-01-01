@@ -637,3 +637,13 @@ unset TEST_DATABASE_URL
 ## 7. 验收状态与边界
 
 本次交付是新增文件和 README 追加章节。工作区只有 Batch 9 之前的六文件接口包，不能获取 PR #1 main 源码，也没有可用 Go 编译器和 PostgreSQL。因此实际 Go 编译、真实 SQL 一到十号执行、端到端测试及宿主机安装均需在仓库/测试主机运行，不能视为已通过。发布门槛必须是所有真实 CI 命令、带 TEST_DATABASE_URL 的烟雾测试以及测试 VM 的首次安装和升级故障注入通过。部署程序在配置、迁移、健康或安全检查失败时保留维护状态并停止继续发布。
+
+## 非标准 HTTPS 端口的 WebSocket 代理（Batch 22）
+
+原生安装器使用 nginx-skyops.conf。已有站点升级时请备份并手动编辑 /etc/nginx/conf.d/skyops.conf 或实际启用的站点文件。分别检查 /api/ 和 /ws/ 的 location，每处将 Host 转发指令替换成 `proxy_set_header Host $http_host;`，保留客户端传入的端口。多层代理须逐层保留该值。不要改写 Origin，也不要关闭后端校验。
+
+若公网入口是 18443，请同时核对公网端口映射、证书和 HTTP 跳转目标是否包含所需端口。默认原生模板仍监听 443，此补丁不会变更监听或跳转策略。默认 verify-skyops.sh 的可选 HTTPS 域名检查使用 443。自定义端口请在浏览器中用实际地址重新发起连接，检查 /ws/terminal 和 /ws/rdp 是否返回 101。
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```

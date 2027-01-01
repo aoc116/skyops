@@ -1,5 +1,6 @@
 """Run each actual Nginx template on temporary unprivileged loopback ports."""
 import os, subprocess, tempfile, socket, time, shutil, http.client, ssl
+import argparse, re, base64
 from pathlib import Path
 repo=Path(__file__).resolve().parents[1]
 nginx=os.environ.get('NGINX_BIN','nginx')
@@ -7,11 +8,54 @@ def port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
         return sock.getsockname()[1]
-def test(mode):
+def check_upgrade(ctx, port):
+    # The external authority is simulated in HTTP headers. TCP stays on loopback.
+    host = '203.88.123.244:18443'
+    for path in ('/ws/terminal', '/ws/rdp'):
+        for authority, origin, expected in (
+            (host, 'https://' + host, 101),
+            ('203.88.123.244', 'https://' + host, 403),
+            (host, 'https://203.88.123.244:18444', 403),
+            (host, 'https://other.example:18443', 403),
+            (host, None, 403),
+            ('mgmt.example', 'https://mgmt.example', 101),
+        ):
+            headers = {
+                'Host': authority, 'Upgrade': 'websocket', 'Connection': 'Upgrade',
+                'Sec-WebSocket-Version': '13',
+                'Sec-WebSocket-Key': base64.b64encode(os.urandom(16)).decode('ascii'),
+            }
+            if origin:
+                headers['Origin'] = origin
+            client = http.client.HTTPSConnection('127.0.0.1', port, context=ctx, timeout=3)
+            try:
+                client.request('GET', path, headers=headers)
+                result = client.getresponse()
+                if result.status != expected:
+                    raise AssertionError((path, authority, origin, result.status, expected))
+                if expected == 101 and not result.getheader('Sec-WebSocket-Accept'):
+                    raise AssertionError('missing upgrade response header')
+                result.close()
+            finally:
+                client.close()
+    client = http.client.HTTPSConnection('127.0.0.1', port, context=ctx, timeout=3)
+    try:
+        client.request('GET', '/api/v1/health', headers={'Host': host})
+        response = client.getresponse()
+        if response.status != 200 or response.read().decode() != host:
+            raise AssertionError('API upstream lost the original Host')
+    finally:
+        client.close()
+
+
+def test(mode, upstream=None):
     with tempfile.TemporaryDirectory() as tmp:
         d=Path(tmp)
         web=d/'web'
-        shutil.copytree(repo/'frontend/dist',web)
+        if upstream:
+            web.mkdir()
+        else:
+            shutil.copytree(repo/'frontend/dist',web)
         (web/'assets').mkdir(exist_ok=True)
         (web/'assets/legacy.js').write_text('legacy')
         p=port()
@@ -22,6 +66,20 @@ def test(mode):
         else:
             conf=(repo/'deploy/native/nginx-skyops.conf').read_text().replace('listen 80;',f'listen 127.0.0.1:{port()};').replace('listen 443 ssl;',f'listen 127.0.0.1:{p} ssl;').replace('/etc/skyops/tls/',str(d)+'/')
         conf=conf.replace('/www/wwwroot/skyops/current/frontend',str(web))
+        # Check each location separately: a duplicate in /api/ cannot mask
+        # a missing Host directive in /ws/.
+        for route in ('api', 'ws'):
+            block = re.search(r'location\s+\^~\s+/' + route + r'/\s*\{([^{}]*)\}', conf)
+            if not block:
+                raise AssertionError(f'{mode}: missing /{route}/')
+            body = re.sub(r'(?m)#.*$', '', block.group(1))
+            hosts = re.findall(r'(?i)\bproxy_set_header\s+host\s+([^;]+);', body)
+            if [h.strip() for h in hosts] != ['$http_host']:
+                raise AssertionError(f'{mode}: /{route}/ must set Host to $http_host once')
+        if upstream:
+            if not re.fullmatch(r'http://127[.]0[.]0[.]1:[0-9]+', upstream):
+                raise ValueError('expected a loopback test server')
+            conf=conf.replace('http://127.0.0.1:8080',upstream)
         prefix=f'''pid {d}/pid;
 error_log {d}/err.log;
 events {{}}
@@ -44,6 +102,10 @@ http {{
                 if proc.poll() is not None:raise RuntimeError((d/'err.log').read_text())
                 if (d/'pid').exists() and (d/'pid').read_text().strip()==str(proc.pid):break
                 time.sleep(.04)
+            if upstream:
+                check_upgrade(ctx, p)
+                print(mode, 'PASS 12 WSS handshake checks and API Host')
+                return
             def get(url,expected):
                 client=http.client.HTTPSConnection('127.0.0.1',p,context=ctx,timeout=5)
                 client.request('GET',url)
@@ -68,4 +130,9 @@ http {{
         finally:
             proc.terminate()
             proc.wait(timeout=5)
-for mode in ('bt','native'):test(mode)
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ws-upstream', help='loopback server supplied by TestNginxWebSocketHost')
+    args = parser.parse_args()
+    for mode in ('bt', 'native'):
+        test(mode, args.ws_upstream)
