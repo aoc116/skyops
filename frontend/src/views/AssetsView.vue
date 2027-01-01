@@ -1106,7 +1106,7 @@ const hardeningAsset = computed(() => {
     type: asset.type,
     host: asset.host,
     port: asset.port,
-    group_name: group,
+    group_name: asset.group_name || group,
     metadata: asset.metadata
   }
 })

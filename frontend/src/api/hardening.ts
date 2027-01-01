@@ -114,6 +114,7 @@ export interface ExecuteHardeningRequest {
   target_port: number
   allowed_cidrs: string[]
   repair_ssh_login?: boolean
+  confirm_repair_ssh_login?: boolean
   change_password: boolean
   generate_password: boolean
   password?: string
@@ -217,6 +218,7 @@ function normalizePolicy(
   }
 
   if (
+    !Number.isInteger(policy.default_ssh_port) ||
     policy.default_ssh_port < 1024 ||
     policy.default_ssh_port > 65535
   ) {
@@ -224,6 +226,7 @@ function normalizePolicy(
   }
 
   if (
+    !Number.isInteger(policy.default_rdp_port) ||
     policy.default_rdp_port < 1024 ||
     policy.default_rdp_port > 65535
   ) {
@@ -231,6 +234,7 @@ function normalizePolicy(
   }
 
   if (
+    !Number.isInteger(policy.password_length) ||
     policy.password_length < 16 ||
     policy.password_length > 128
   ) {
@@ -238,6 +242,7 @@ function normalizePolicy(
   }
 
   if (
+    !Number.isInteger(policy.watchdog_timeout_seconds) ||
     policy.watchdog_timeout_seconds < 60 ||
     policy.watchdog_timeout_seconds > 900
   ) {

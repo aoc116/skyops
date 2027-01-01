@@ -39,7 +39,7 @@ type HardeningPolicy struct {
 
 	AllowedCIDRs json.RawMessage `gorm:"column:allowed_cidrs;type:jsonb;not null;default:'[]'" json:"allowed_cidrs"`
 
-	RepairSSHLogin bool `gorm:"not null;default:true" json:"repair_ssh_login"`
+	RepairSSHLogin bool `gorm:"not null" json:"repair_ssh_login"`
 
 	ChangePassword bool `gorm:"not null;default:false" json:"change_password"`
 
