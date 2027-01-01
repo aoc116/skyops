@@ -547,7 +547,7 @@
     <el-dialog
       v-model="assetDialog"
       :title="editing ? '编辑资产' : '新建资产'"
-      width="650px"
+      width="min(650px, 96vw)"
       destroy-on-close
     >
       <el-form
@@ -573,6 +573,7 @@
             <el-form-item label="资产类型" prop="type">
               <el-select
                 v-model="assetForm.type"
+                @change="changeAssetType"
                 class="w-full"
                 :disabled="editing"
               >
@@ -598,20 +599,23 @@
         </el-row>
 
         <el-row :gutter="15">
-          <el-col :span="18">
+          <el-col :span="15" :xs="24">
             <el-form-item label="主机地址" prop="host">
               <el-input v-model="assetForm.host" placeholder="IP 或域名" />
             </el-form-item>
           </el-col>
 
-          <el-col :span="6">
-            <el-form-item label="端口">
-              <el-input-number
+          <el-col :span="9" :xs="24">
+            <el-form-item label="端口" prop="port" label-width="60px">
+              <el-input
                 v-model="assetForm.port"
-                :min="1"
-                :max="65535"
-                controls-position="right"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder="1–65535"
+                clearable
                 class="w-full"
+                @input="portTouched = true"
+                @clear="portTouched = true"
               />
             </el-form-item>
           </el-col>
@@ -992,6 +996,7 @@ import {
   MoreFilled
 } from '@element-plus/icons-vue'
 
+import { nextAssetPort, parseAssetPort, suggestedAssetPort } from '../utils/assetPort'
 import HardeningDialog from '../components/HardeningDialog.vue'
 import HardeningPoliciesDrawer from '../components/HardeningPoliciesDrawer.vue'
 import AssetBatchImportDialog from '../components/AssetBatchImportDialog.vue'
@@ -1125,13 +1130,21 @@ const assetFormRef = ref<FormInstance>()
 const currentAssetID = ref(0)
 const selectedCredentialID = ref<number | null>(null)
 
-const assetForm = reactive<AssetInput>({
+const portTouched = ref(false)
+let previousType = 'server'
+
+function changeAssetType(): void {
+  assetForm.port = nextAssetPort(assetForm.port, previousType, assetForm.type, portTouched.value)
+  previousType = assetForm.type
+}
+
+const assetForm = reactive<Omit<AssetInput, 'port'> & { port: string }>({
   name: '',
   code: '',
   type: 'server',
   provider: '',
   host: '',
-  port: 22,
+  port: suggestedAssetPort('server'),
   description: '',
   metadata: {},
   tags: [],
@@ -1143,6 +1156,19 @@ const metadataText = ref('{}')
 const assetEnabled = ref(true)
 
 const assetRules: FormRules = {
+  port: [
+    { required: true, message: '请输入端口', trigger: 'blur' },
+    {
+      validator: (_rule, value: string, done) => {
+        if (parseAssetPort(value) === null) {
+          done(new Error('请输入 1–65535 的整数'))
+          return
+        }
+        done()
+      },
+      trigger: 'blur'
+    }
+  ],
   name: [
     { required: true, message: '请输入资产名称', trigger: 'blur' }
   ],
@@ -1342,13 +1368,15 @@ function resetFilters(): void {
 }
 
 function resetForm(): void {
+  portTouched.value = false
+  previousType = 'server'
   Object.assign(assetForm, {
     name: '',
     code: '',
     type: 'server',
     provider: '',
     host: '',
-    port: 22,
+    port: suggestedAssetPort('server'),
     description: '',
     metadata: {},
     tags: [],
@@ -1367,6 +1395,8 @@ function openCreate(): void {
 }
 
 function openEdit(row: Asset): void {
+  portTouched.value = false
+  previousType = row.type
   editing.value = true
 
   Object.assign(assetForm, {
@@ -1375,7 +1405,7 @@ function openEdit(row: Asset): void {
     type: row.type,
     provider: row.provider,
     host: row.host,
-    port: row.port || 22,
+    port: row.port == null ? suggestedAssetPort(row.type) : String(row.port),
     description: row.description || '',
     metadata: row.metadata || {},
     tags: [...(row.tags || [])],
@@ -1417,8 +1447,15 @@ async function saveAsset(): Promise<void> {
     return
   }
 
+  const port = parseAssetPort(assetForm.port)
+  if (port === null) {
+    ElMessage.warning('请输入 1–65535 的整数端口')
+    return
+  }
+
   const payload: AssetInput = {
     ...assetForm,
+    port,
     name: assetForm.name.trim(),
     code: assetForm.code.trim(),
     host: assetForm.host.trim(),

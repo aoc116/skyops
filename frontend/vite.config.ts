@@ -28,6 +28,7 @@ export default defineConfig(({ mode }) => {
     build: {
       target: 'es2022',
       outDir: 'dist',
+      assetsDir: 'static',
       sourcemap: false,
       emptyOutDir: true
     }

@@ -77,3 +77,22 @@ python3 -I deploy/native/runtime.py check
 5. 验证老用户登录、TOTP、旧凭证解密、已知主机指纹、SSH/RDP、审计和备份恢复。确认后再禁用旧服务与旧站点。跨名称首次切换失败时，先停止新服务，将站点指向旧静态目录，在确认数据库兼容后恢复旧服务。新服务的自动回滚只适用于已有 SkyOps current 的后续升级。
 
 若旧路径与上述不符，手工将旧环境文件安全复制到 /etc/skyops/backend.env，设置 root:root 0600。使用原文件的密钥及数据库参数，同时更新 APP_NAME、CONFIG_FILE、CONFIG_PATH、SSH_KNOWN_HOSTS、SERVER_HOST、SERVER_PORT、SSH_HOST_KEY_POLICY、TRUSTED_PROXIES、三项 AUTO_MIGRATE。同步放置原 known_hosts，运行 runtime.py check。不要 source 环境文件，不要在命令行传递真实密码。
+
+## 6. 修复 /assets 刷新 404 与纯 IP HTTPS
+
+Vite 现在输出到 dist/static/。旧发布的 assets/ 静态文件与新发布的 static/ 文件共用扩展名缓存规则。切换发布版本不会自动保留旧哈希文件。如需兼容升级前已打开的页面，保留对应旧资源或让用户刷新页面。
+
+1. 在宝塔站点配置及其 include 中删除旧的 location /assets/ 或 location ^~ /assets/ 整段，检查是否已有 /static/ 和重复的精确匹配。移除拦截这两个目录的通用 JS、CSS、图片缓存规则，或将新静态正则放在它们前面。保留敏感路径拒绝规则。
+2. 将 deploy/bt/nginx-skyops-bt.conf 中从 SkyOps SPA 注释开始到 location / 前的三个 location 合并进现有 HTTPS server。保留原 API、WebSocket、证书和 SPA 兜底配置。不要重复添加整个 server。已安装站点不会因更新仓库自动改变。
+3. 纯 IP、自签证书且没有正式域名时，移除站点及静态 location 中的所有 add_header Strict-Transport-Security 行。若上游另发该头，检查响应并按需在相应代理 location 加入 proxy_hide_header Strict-Transport-Security。继续启用 HTTPS、CSP 和其他安全头。证书应含实际 IP 的 IP SAN，客户端需信任签发证书。正式域名配可信证书时保留 HSTS。
+4. 先测试 Nginx 配置，再在宝塔重载。更新前端静态发布后验证以下路径。自签 HTTPS 测试可用 curl --cacert 指定受信 CA 文件。使用实际站点地址，不要在末尾加斜杠。
+
+```bash
+/www/server/nginx/sbin/nginx -t
+read -rp '站点地址（含 https://） ' base
+for route in /assets /assets/ /assets/1/terminal /assets/1/rdp /assets/1/files /assets/missing.js /static/missing.css; do
+  curl -sS -o /dev/null -w "%{http_code} %{content_type} $route\\n" "$base$route"
+done
+```
+
+前五项应返回 200 和 HTML，无 301 或 302。后两项应返回 404。浏览器没有有效登录态时，SPA 加载后仍可能由登录守卫跳转到登录页。expires 7d 自动产生 max-age=604800，附加 public 后按 HTTP 合并语义生效。静态块重新声明安全头，避免局部 add_header 使上级安全头失效。
