@@ -231,7 +231,7 @@ func TestProductionSmoke(t *testing.T) {
 	t.Setenv("BOOTSTRAP_ADMIN_PASSWORD", "")
 	t.Setenv("DATABASE_URL", parsed.String())
 	var cfg config.Config
-	cfg.App.Name = "xiagaoxiagmu-smoke"
+	cfg.App.Name = "SkyOps-smoke"
 	cfg.App.Environment = "production"
 	cfg.Server.ReadTimeout = 15 * time.Second
 	cfg.Server.IdleTimeout = 30 * time.Second

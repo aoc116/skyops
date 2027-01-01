@@ -1,15 +1,15 @@
 [Unit]
-Description=综合管理平台后端
-After=network-online.target postgresql.service
+Description=SkyOps Backend
+After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=xiagaoxiagmu
-Group=xiagaoxiagmu
-WorkingDirectory=/var/lib/xiagaoxiagmu
-EnvironmentFile=/etc/xiagaoxiagmu/backend.env
-ExecStart=/opt/xiagaoxiagmu/current/server
+User=skyops
+Group=skyops
+WorkingDirectory=/www/wwwroot/skyops/data
+EnvironmentFile=/etc/skyops/backend.env
+ExecStart=/www/wwwroot/skyops/current/server
 Restart=always
 RestartSec=3s
 TimeoutStartSec=90s
@@ -30,7 +30,8 @@ LockPersonality=true
 CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=/var/lib/xiagaoxiagmu
+ReadWritePaths=/www/wwwroot/skyops/data
+InaccessiblePaths=/www/wwwroot/skyops/backups /www/wwwroot/skyops/src
 LimitNOFILE=65536
 
 [Install]

@@ -208,7 +208,7 @@ func Load() (*Config, error) {
 func defaultConfig() *Config {
 	return &Config{
 		App: AppConfig{
-			Name:        "xiagaoxiagmu",
+			Name:        "skyops",
 			Environment: "development",
 			Version:     "0.1.0",
 			Commit:      "development",
