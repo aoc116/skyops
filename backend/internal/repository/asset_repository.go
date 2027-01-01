@@ -89,25 +89,26 @@ func (r *AssetRepository) Update(
 	ctx context.Context,
 	asset *models.Asset,
 ) error {
-	updates := map[string]any{
-		"name":        asset.Name,
-		"code":        asset.Code,
-		"type":        asset.Type,
-		"host":        asset.Host,
-		"port":        asset.Port,
-		"description": asset.Description,
-		"provider":    asset.Provider,
-		"metadata":    asset.Metadata,
-		"tags":        asset.Tags,
-		"status":      asset.Status,
-		"updated_by":  asset.UpdatedBy,
-		"updated_at":  time.Now().UTC(),
-	}
+	return r.UpdateFields(ctx, asset, false)
+}
 
+// UpdateFields keeps GORM's JSON serializers active. Explicit selection also
+// writes zero values. Omitted group_id must not clobber a concurrent move.
+func (r *AssetRepository) UpdateFields(ctx context.Context, asset *models.Asset, includeGroup bool) error {
+	fields := []string{
+		"name", "code", "type", "host", "port", "description", "provider",
+		"metadata", "tags", "status", "updated_by", "updated_at",
+	}
+	if includeGroup {
+		fields = append(fields, "group_id")
+	}
+	asset.Normalize()
+	asset.UpdatedAt = time.Now().UTC()
 	return r.db.WithContext(ctx).
 		Model(&models.Asset{}).
 		Where("id = ?", asset.ID).
-		Updates(updates).Error
+		Select(fields).
+		Updates(asset).Error
 }
 
 func (r *AssetRepository) Delete(

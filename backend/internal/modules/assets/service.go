@@ -217,37 +217,23 @@ func (s *Service) Update(
 	if err != nil {
 		return nil, err
 	}
-	if groupPresent && groupID != nil {
-		if err := s.requireAssetGroup(ctx, *groupID); err != nil {
-			return nil, err
-		}
-	}
 	if groupPresent {
 		updated.GroupID = groupID
+		updated.GroupName = ""
+		if groupID != nil {
+			if s.groups == nil {
+				return nil, errors.New("asset group repository unavailable")
+			}
+			group, err := s.groups.GetByID(ctx, *groupID)
+			if err != nil {
+				return nil, err
+			}
+			updated.GroupName = group.Name
+		}
 	}
 
 	err = s.assets.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updates := map[string]any{
-			"name":        updated.Name,
-			"code":        updated.Code,
-			"type":        updated.Type,
-			"host":        updated.Host,
-			"port":        updated.Port,
-			"description": updated.Description,
-			"provider":    updated.Provider,
-			"metadata":    updated.Metadata,
-			"tags":        updated.Tags,
-			"status":      updated.Status,
-			"updated_by":  userID,
-			"updated_at":  time.Now().UTC(),
-		}
-		if groupPresent {
-			updates["group_id"] = groupID
-		}
-
-		if err := tx.Model(&models.Asset{}).
-			Where("id = ?", id).
-			Updates(updates).Error; err != nil {
+		if err := repository.NewAssetRepository(tx).UpdateFields(ctx, &updated, groupPresent); err != nil {
 			return err
 		}
 
