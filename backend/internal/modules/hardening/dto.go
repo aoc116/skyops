@@ -198,10 +198,12 @@ func toHardeningJobResponse(
 		}
 	}
 
-	logs := job.StepLogs
-
-	if logs == nil {
-		logs = []models.HardeningStepLog{}
+	logs := make([]models.HardeningStepLog, len(job.StepLogs))
+	copy(logs, job.StepLogs)
+	for i := range logs {
+		if logs[i].Status == "failed" {
+			logs[i].Message = historyMessage(logs[i].Message)
+		}
 	}
 
 	return HardeningJobResponse{
@@ -222,7 +224,7 @@ func toHardeningJobResponse(
 		AssetPortSynced:        job.AssetPortSynced,
 		RollbackAvailable:      job.RollbackAvailable,
 		WatchdogTimeoutSeconds: job.WatchdogTimeoutSeconds,
-		ErrorMessage:           job.ErrorMessage,
+		ErrorMessage:           historyMessage(job.ErrorMessage),
 		StepLogs:               logs,
 		OperatorID:             job.OperatorID,
 		StartedAt:              job.StartedAt,

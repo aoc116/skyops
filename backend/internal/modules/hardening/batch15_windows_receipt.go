@@ -2,7 +2,6 @@ package hardening
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -29,15 +28,15 @@ func IssueBatch15ManualScript(ctx context.Context, tx *gorm.DB, jobID int64, pow
 	if strings.Count(powershellTemplate, receiptFunctionMarker) != 1 ||
 		strings.Count(powershellTemplate, receiptConfirmMarker) != 1 ||
 		strings.Index(powershellTemplate, receiptFunctionMarker) >= strings.Index(powershellTemplate, receiptConfirmMarker) {
-		return Batch15ManualScript{}, errors.New("Windows confirmation script integration markers missing")
+		return Batch15ManualScript{}, notice("Windows 脚本缺少有效的确认回执标记，请联系管理员检查脚本模板")
 	}
 	receipt, err := batch15.IssueReceipt(ctx, tx, jobID)
 	if err != nil {
-		return Batch15ManualScript{}, err
+		return Batch15ManualScript{}, explain(err, "Windows 确认回执签发失败，请检查任务状态及数据库连接")
 	}
 	fn, err := batch15.WindowsConfirmFunction(receipt.Token)
 	if err != nil {
-		return Batch15ManualScript{}, err
+		return Batch15ManualScript{}, explain(err, "Windows 确认脚本生成失败，请检查回执配置")
 	}
 	script := strings.Replace(powershellTemplate, receiptFunctionMarker, fn, 1)
 	script = strings.Replace(script, receiptConfirmMarker,
@@ -58,7 +57,7 @@ type Batch15VerifyConfirmFields struct {
 func ConfirmBatch15Manual(ctx context.Context, db *gorm.DB, jobID int64, copiedToken string,
 	verify func(context.Context) error, finalize func(context.Context, *gorm.DB) error) error {
 	if db == nil || verify == nil || finalize == nil {
-		return errors.New("manual confirmation integration missing")
+		return notice("Windows 手动确认服务未配置完整，请联系管理员检查验证及回写配置")
 	}
 	token, err := batch15.ParseCopiedReceipt(copiedToken)
 	if err != nil {

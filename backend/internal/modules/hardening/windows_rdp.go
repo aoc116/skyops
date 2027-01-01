@@ -3,7 +3,6 @@ package hardening
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -55,7 +54,7 @@ type WindowsRDPPayload struct {
 
 func ValidateRDPPort(port int) error {
 	if port < 1024 || port > 65535 {
-		return errors.New("RDP port must be between 1024 and 65535")
+		return notice("目标 RDP 端口必须在 1024–65535 之间")
 	}
 
 	return nil
@@ -65,14 +64,14 @@ func ValidateWindowsAccount(username string) error {
 	username = strings.TrimSpace(username)
 
 	if username == "" || len(username) > 128 {
-		return errors.New("invalid Windows account")
+		return notice("Windows 本地账号无效，请核对用户名和长度")
 	}
 
 	if strings.ContainsAny(
 		username,
 		"\r\n\t/\\\"'`$;&|<>",
 	) {
-		return errors.New("unsafe Windows account name")
+		return notice("Windows 账号包含不允许的字符，请修改用户名")
 	}
 
 	return nil
@@ -82,7 +81,7 @@ func BuildWindowsRDPPlan(
 	options WindowsRDPOptions,
 ) (*WindowsRDPPlan, error) {
 	if options.JobID <= 0 {
-		return nil, errors.New("invalid hardening job ID")
+		return nil, notice("加固任务编号无效，请刷新任务列表")
 	}
 
 	if err := ValidateRDPPort(options.TargetPort); err != nil {
@@ -91,11 +90,11 @@ func BuildWindowsRDPPlan(
 
 	if options.OriginalPort < 1 ||
 		options.OriginalPort > 65535 {
-		return nil, errors.New("invalid original RDP port")
+		return nil, notice("原 RDP 端口无效，请先修正资产端口")
 	}
 
 	if options.OriginalPort == options.TargetPort {
-		return nil, errors.New("target RDP port must differ from original port")
+		return nil, notice("目标 RDP 端口不能与原端口相同，请更换端口")
 	}
 
 	if err := ValidateWindowsAccount(options.Username); err != nil {
@@ -108,7 +107,7 @@ func BuildWindowsRDPPlan(
 
 	if options.WatchdogSeconds < 60 ||
 		options.WatchdogSeconds > 900 {
-		return nil, errors.New("invalid watchdog timeout")
+		return nil, notice(watchdogMessage)
 	}
 
 	cidrs, err := ValidateCIDRs(
@@ -165,7 +164,7 @@ func ValidateWindowsProbeAddress(
 ) error {
 	if strings.TrimSpace(host) == "" ||
 		strings.ContainsAny(host, "\r\n\t /\\@") {
-		return errors.New("invalid Windows host")
+		return notice("Windows 服务器地址无效，请核对资产地址")
 	}
 
 	if err := ValidateRDPPort(port); err != nil {
@@ -209,11 +208,11 @@ func BuildWindowsControlScript(
 	action string,
 ) (string, error) {
 	if jobID <= 0 {
-		return "", errors.New("invalid hardening job ID")
+		return "", notice("加固任务编号无效，请刷新任务列表")
 	}
 
 	if action != "Confirm" && action != "Rollback" {
-		return "", errors.New("invalid Windows hardening action")
+		return "", notice("Windows 加固操作无效，请选择确认或回滚")
 	}
 
 	return fmt.Sprintf(

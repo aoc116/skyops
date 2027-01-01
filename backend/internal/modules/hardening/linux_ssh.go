@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,10 +14,10 @@ import (
 )
 
 var (
-	ErrInvalidSSHPort         = errors.New("invalid SSH port")
-	ErrInvalidCIDR            = errors.New("invalid CIDR whitelist")
-	ErrWhitelistMissingSource = errors.New("whitelist does not contain platform source IP")
-	ErrInvalidPassword        = errors.New("generated password does not meet requirements")
+	ErrInvalidSSHPort         = notice("目标 SSH 端口必须在 1024–65535 之间")
+	ErrInvalidCIDR            = notice("白名单无效，请填写有效的 IP 地址或 CIDR 网段，最多 256 条")
+	ErrWhitelistMissingSource = notice("白名单未包含有效的平台来源 IP，请核对出口地址并加入白名单")
+	ErrInvalidPassword        = notice("密码不符合策略，请检查长度及字符组合，不能包含冒号、换行或空字符")
 )
 
 type LinuxSSHOptions struct {
@@ -332,7 +331,7 @@ func BuildLinuxSSHPlan(
 	options LinuxSSHOptions,
 ) (*LinuxSSHPlan, error) {
 	if options.JobID <= 0 {
-		return nil, errors.New("invalid hardening job ID")
+		return nil, notice("加固任务编号无效，请刷新任务列表")
 	}
 
 	if err := ValidateSSHPort(options.TargetPort); err != nil {
@@ -341,11 +340,11 @@ func BuildLinuxSSHPlan(
 
 	if options.OriginalPort < 1 ||
 		options.OriginalPort > 65535 {
-		return nil, ErrInvalidSSHPort
+		return nil, explain(ErrInvalidSSHPort, "原 SSH 端口无效，请先修正资产端口")
 	}
 
 	if options.TargetPort == options.OriginalPort {
-		return nil, errors.New("target SSH port must differ from original port")
+		return nil, notice("目标 SSH 端口不能与原端口相同，请更换端口")
 	}
 
 	if options.WatchdogSeconds == 0 {
@@ -354,7 +353,7 @@ func BuildLinuxSSHPlan(
 
 	if options.WatchdogSeconds < 60 ||
 		options.WatchdogSeconds > 900 {
-		return nil, errors.New("watchdog timeout must be between 60 and 900 seconds")
+		return nil, notice(watchdogMessage)
 	}
 
 	normalizedCIDRs, err := ValidateCIDRs(
@@ -434,23 +433,23 @@ func ParseSSHConnectionSource(value string) (string, error) {
 	fields := strings.Fields(value)
 
 	if len(fields) != 4 {
-		return "", errors.New("invalid SSH_CONNECTION")
+		return "", notice("无法解析 SSH 连接信息，请检查服务器 SSH 环境变量")
 	}
 
 	if net.ParseIP(fields[0]) == nil {
-		return "", errors.New("invalid SSH client IP")
+		return "", notice("SSH 客户端来源 IP 无效，请核对平台出口地址")
 	}
 
 	if _, err := strconv.Atoi(fields[1]); err != nil {
-		return "", errors.New("invalid SSH client port")
+		return "", notice("SSH 客户端端口无效，请检查连接信息")
 	}
 
 	if net.ParseIP(fields[2]) == nil {
-		return "", errors.New("invalid SSH server IP")
+		return "", notice("SSH 服务器 IP 无效，请检查服务器地址")
 	}
 
 	if _, err := strconv.Atoi(fields[3]); err != nil {
-		return "", errors.New("invalid SSH server port")
+		return "", notice("SSH 服务器端口无效，请核对资产端口")
 	}
 
 	return fields[0], nil
