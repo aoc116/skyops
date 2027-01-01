@@ -88,15 +88,13 @@ func (s *Service) ListForUser(
 ) (*ListResponse, error) {
 	page, pageSize = normalizePagination(page, pageSize)
 
-	items, total, err := s.repository.List(
+	items, total, err := s.repository.ListForUser(
 		ctx,
+		userID,
 		page,
 		pageSize,
 		assetID,
 	)
-	if err == nil && userID > 0 {
-		items, total, err = s.filterVisibleCredentials(ctx, userID, items)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -144,20 +142,6 @@ func (s *Service) GetForUser(
 	}
 
 	return toResponse(credential), nil
-}
-
-func (s *Service) filterVisibleCredentials(ctx context.Context, userID int64, items []models.Credential) ([]models.Credential, int64, error) {
-	visible := make([]models.Credential, 0, len(items))
-	for i := range items {
-		ok, err := s.credentialVisible(ctx, userID, &items[i])
-		if err != nil {
-			return nil, 0, err
-		}
-		if ok {
-			visible = append(visible, items[i])
-		}
-	}
-	return visible, int64(len(visible)), nil
 }
 
 func (s *Service) credentialVisible(ctx context.Context, userID int64, credential *models.Credential) (bool, error) {

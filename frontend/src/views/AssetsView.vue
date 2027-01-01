@@ -513,7 +513,7 @@
 
                 <template #dropdown>
                   <el-dropdown-menu>
-                    <el-dropdown-item command="credential">
+                    <el-dropdown-item v-if="auth.hasPermission('credentials.use')" command="credential">
                       绑定凭证
                     </el-dropdown-item>
                     <el-dropdown-item command="edit">
@@ -697,6 +697,9 @@
     <el-dialog
       v-model="credentialDialog"
       title="绑定资产凭证"
+      :show-close="!saving"
+      :close-on-click-modal="!saving"
+      :close-on-press-escape="!saving"
       width="480px"
     >
       <div class="credential-tip">
@@ -704,30 +707,61 @@
         <span>凭证由服务端加密保存，前端不会获取密文或明文。</span>
       </div>
 
-      <el-form label-position="top">
+      <el-form v-loading="loadingCredentials" label-position="top">
         <el-form-item label="选择凭证">
           <el-select
             v-model="selectedCredentialID"
-            clearable
             filterable
             class="w-full"
-            placeholder="请选择凭证"
+            :loading="loadingCredentials"
+            :disabled="saving || loadingCredentials || !availableCredentials.length"
+            placeholder="按名称、类型或用户名查找凭证"
+            no-match-text="没有匹配的凭证，请调整搜索内容"
+            no-data-text="暂无可绑定的凭证"
           >
             <el-option
-              v-for="item in credentials"
+              v-for="item in availableCredentials"
               :key="item.id"
-              :label="`${item.name}（${item.credential_type}）`"
+              :label="`${item.name}（${item.credential_type} / ${item.username || '无用户名'}）`"
               :value="item.id"
             />
           </el-select>
         </el-form-item>
+        <el-alert
+          v-if="!loadingCredentials && !availableCredentials.length"
+          :title="credentials.length ? '当前凭证已停用、未配置密钥或限定于其他资产' : '暂无可见凭证'"
+          :description="auth.hasPermission('credentials.write')
+            ? '请前往「凭证保险库」创建凭证。若已有凭证，请联系管理员检查可见范围。'
+            : '请联系管理员在「凭证保险库」创建凭证并检查访问权限。'"
+          type="info"
+          show-icon
+          :closable="false"
+        />
+        <el-alert
+          v-if="!loadingCredentials && boundCredentialID && !availableCredentials.some(c => c.id === boundCredentialID)"
+          title="原凭证不可选，取消操作不会改变现有绑定。"
+          type="warning"
+          :closable="false"
+        />
       </el-form>
 
       <template #footer>
-        <el-button @click="credentialDialog = false">取消</el-button>
+        <el-button v-if="boundCredentialID" type="danger" link :disabled="saving || loadingCredentials" @click="unbindCredential">
+          解除绑定
+        </el-button>
+        <el-button @click="credentialDialog = false" :disabled="saving">取消</el-button>
         <el-button
+          v-if="!loadingCredentials && !availableCredentials.length"
+          type="primary"
+          @click="router.push('/credentials')"
+        >
+          前往凭证保险库
+        </el-button>
+        <el-button
+          v-else
           type="primary"
           :loading="saving"
+          :disabled="loadingCredentials || !selectedCredentialID || selectedCredentialID === boundCredentialID"
           @click="bindCredential"
         >
           确认绑定
@@ -1545,30 +1579,66 @@ async function checkHealth(row: Asset): Promise<void> {
   }
 }
 
+const loadingCredentials = ref(false)
+const credentialAssetID = ref(0)
+const boundCredentialID = ref<number | null>(null)
+const availableCredentials = computed(() => credentials.value.filter(item =>
+  item.status === 1 && item.secret_configured !== false &&
+  (item.asset_id == null || item.asset_id === credentialAssetID.value)
+))
+let credentialRequest = 0
+
 async function openCredential(row: Asset): Promise<void> {
-  currentAssetID.value = row.id
-  selectedCredentialID.value = row.credential_id
+  const request = ++credentialRequest
+  credentialAssetID.value = row.id
+  boundCredentialID.value = row.credential_id ?? null
+  selectedCredentialID.value = null
+  credentials.value = []
+  loadingCredentials.value = true
+  credentialDialog.value = true
 
   try {
-    credentials.value = await credentialsAPI.list()
-    credentialDialog.value = true
+    const data = await credentialsAPI.list()
+    if (request !== credentialRequest) return
+    credentials.value = data
+    if (availableCredentials.value.some(item => item.id === boundCredentialID.value)) {
+      selectedCredentialID.value = boundCredentialID.value
+    }
   } catch (error) {
+    if (request !== credentialRequest) return
+    credentialDialog.value = false
     ElMessage.error(getErrorMessage(error))
+  } finally {
+    if (request === credentialRequest) loadingCredentials.value = false
   }
 }
 
 async function bindCredential(): Promise<void> {
-  saving.value = true
+  const id = selectedCredentialID.value
+  if (!id || id === boundCredentialID.value || !availableCredentials.value.some(c => c.id === id)) return
+  await saveCredentialBinding(id)
+}
 
+async function unbindCredential(): Promise<void> {
+  if (!boundCredentialID.value) return
+  const assetID = credentialAssetID.value
   try {
-    await assetsAPI.bindCredential(
-      currentAssetID.value,
-      selectedCredentialID.value
-    )
+    await ElMessageBox.confirm('解除后该资产将无法使用此凭证连接，确定继续吗？', '解除凭证绑定', {
+      confirmButtonText: '确认解除', cancelButtonText: '取消', type: 'warning'
+    })
+  } catch {
+    return
+  }
+  if (credentialDialog.value && assetID === credentialAssetID.value) await saveCredentialBinding(null)
+}
 
-    ElMessage.success('凭证绑定成功')
+async function saveCredentialBinding(id: number | null): Promise<void> {
+  if (saving.value || loadingCredentials.value) return
+  saving.value = true
+  try {
+    await assetsAPI.bindCredential(credentialAssetID.value, id)
+    ElMessage.success(id === null ? '已解除凭证绑定' : '凭证绑定成功')
     credentialDialog.value = false
-
     await loadAssets()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))

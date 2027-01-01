@@ -117,13 +117,13 @@ export interface CredentialMetadata {
   id: number
   name: string
   credential_type: string
-  username?: string
-  description?: string
-  masked_value?: string
+  username: string
   asset_id?: number | null
   status: number
-  created_at?: string
-  updated_at?: string
+  secret_configured: boolean
+  created_at: string
+  updated_at: string
+  last_used_at?: string
 }
 
 export interface CredentialInput {
@@ -131,17 +131,10 @@ export interface CredentialInput {
   credential_type: string
   username?: string
   secret: string
-  description?: string
   asset_id?: number | null
 }
 
-export interface CredentialUpdate {
-  name?: string
-  username?: string
-  secret?: string
-  description?: string
-  status?: number
-}
+export type CredentialUpdate = CredentialInput
 
 export interface CredentialBinding {
   credential_id: number | null
@@ -487,9 +480,30 @@ export const authAPI = {
   }
 }
 
+type ListData<T> = T[] | PageResult<T> | {
+  items: T[]
+  pagination: { page: number; page_size: number; total: number }
+}
+
+function normalizePage<T>(data: ListData<T>): PageResult<T> {
+  if (Array.isArray(data)) return { items: data, total: data.length }
+  if (!data || !Array.isArray(data.items)) {
+    throw new Error('列表响应格式异常，请检查接口版本')
+  }
+  const meta = 'pagination' in data ? data.pagination : data
+  if (!meta || !Number.isSafeInteger(meta.total) || meta.total < 0) {
+    throw new Error('列表分页信息异常，请刷新后重试')
+  }
+  return { items: data.items, total: meta.total, page: meta.page, page_size: meta.page_size }
+}
+
+async function getPage<T>(url: string): Promise<PageResult<T>> {
+  return normalizePage(await apiGet<ListData<T>>(url))
+}
+
 export const assetsAPI = {
   list(query: AssetQuery = {}) {
-    return apiGet<PageResult<Asset>>(
+    return getPage<Asset>(
       `/assets?${queryParams(query)}`
     )
   },
@@ -522,13 +536,13 @@ export const assetsAPI = {
   },
 
   credentials(id: number) {
-    return apiGet<CredentialMetadata>(
+    return apiGet<Omit<CredentialMetadata, 'secret_configured'> & { configured: boolean }>(
       `${assetPath(id)}/credentials`
     )
   },
 
   bindCredential(id: number, credentialID: number | null) {
-    return apiPut<ActionResult>(
+    return apiPut<CredentialBinding & { bound: boolean }>(
       `${assetPath(id)}/credentials`,
       { credential_id: credentialID }
     )
@@ -536,8 +550,32 @@ export const assetsAPI = {
 }
 
 export const credentialsAPI = {
-  list() {
-    return apiGet<CredentialMetadata[]>('/credentials')
+  async list(): Promise<CredentialMetadata[]> {
+    const pageSize = 100
+    const records = new Map<number, CredentialMetadata>()
+    for (let page = 1; ; page++) {
+      const data = await apiGet<ListData<CredentialMetadata>>(
+        `/credentials?${queryParams({ page, page_size: pageSize })}`
+      )
+      if (Array.isArray(data)) return data
+      const result = normalizePage(data)
+      const size = result.page_size ?? pageSize
+      if ((result.page != null && result.page !== page) ||
+          !Number.isSafeInteger(size) || size < 1) {
+        throw new Error('凭证分页信息异常，请刷新后重试')
+      }
+      const before = records.size
+      for (const item of result.items) records.set(item.id, item)
+      if (!result.items.length) break
+      if (records.size === before) {
+        throw new Error('凭证列表返回了重复页面，请刷新后重试')
+      }
+      // Older servers report the visible count of just this page.
+      // A full page may therefore have a successor even when total === size.
+      if (page * size >= result.total &&
+          (result.items.length < size || result.total > size)) break
+    }
+    return Array.from(records.values())
   },
 
   get(id: number) {
@@ -553,7 +591,7 @@ export const credentialsAPI = {
   },
 
   delete(id: number) {
-    return apiDelete<ActionResult>(`/credentials/${id}`)
+    return apiDelete<{ deleted: boolean }>(`/credentials/${id}`)
   }
 }
 
@@ -795,7 +833,7 @@ export const cdnAPI = {
 
 export const auditAPI = {
   list(query: AuditQuery = {}) {
-    return apiGet<PageResult<AuditLog>>(
+    return getPage<AuditLog>(
       `/audit/logs?${queryParams(query)}`
     )
   }
