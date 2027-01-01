@@ -20,7 +20,7 @@ load_env
 old=$(readlink -f "$ROOT/current")
 [[ $old == "$ROOT/releases/"* && -x $old/server ]] || die "旧发布目录无效"
 systemctl is-active --quiet "$UNIT" || die "旧服务尚未运行"
-health_check "http://127.0.0.1:$PREVIEW_PORT/healthz" 3 || die "旧健康检查失败，取消升级"
+frontend_health_check 3 || die "旧健康检查失败，取消升级"
 ensure_toolchains
 build_release
 
@@ -49,7 +49,7 @@ rollback() {
         exit 1
     fi
     if health_check "http://127.0.0.1:$BACKEND_PORT/api/v1/health" 15 &&
-       health_check "http://127.0.0.1:$PREVIEW_PORT/healthz" 10 && check_loopback_listener; then
+       frontend_health_check 10 && check_loopback_listener; then
         maintenance_off
         info "旧服务健康，已恢复访问；新增数据库迁移保留"
     else
@@ -78,7 +78,7 @@ run_admin "$RELEASE/initadmin" --migrate-dir "$RELEASE/migrations" --migrate-onl
 activate_release "$RELEASE"
 systemctl start "$UNIT"
 health_check "http://127.0.0.1:$BACKEND_PORT/api/v1/health"
-health_check "http://127.0.0.1:$PREVIEW_PORT/healthz"
+frontend_health_check
 check_loopback_listener
 maintenance_off
 trap clean_staging EXIT

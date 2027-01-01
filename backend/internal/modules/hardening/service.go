@@ -1323,7 +1323,7 @@ func buildLinuxControlCommand(jobID int64, action string) string {
 	}
 
 	return fmt.Sprintf(
-		"bash /var/lib/xiagaoxiagmu-hardening/%d/manager.sh --%s %d",
+		"bash /var/lib/skyops-hardening/%d/manager.sh --%s %d",
 		jobID,
 		action,
 		jobID,

@@ -1,5 +1,5 @@
 app:
-  name: xiagaoxiagmu
+  name: skyops
   environment: development
   version: 0.1.0
   commit: development
@@ -15,9 +15,9 @@ server:
 database:
   host: 127.0.0.1
   port: 5432
-  user: management
+  user: skyops
   password: CHANGE_THIS_PASSWORD
-  name: management
+  name: skyops
   sslmode: disable
   max_open_conns: 50
   max_idle_conns: 10

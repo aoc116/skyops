@@ -7,8 +7,8 @@
         </div>
 
         <div v-if="!collapsed" class="brand-text">
-          <strong>综合管理平台</strong>
-          <span>Unified Management</span>
+          <strong>SkyOps</strong>
+          <span>运维中控</span>
         </div>
       </div>
 
@@ -96,7 +96,7 @@
         </div>
 
         <div v-if="!collapsed" class="sidebar-version">
-          综合管理平台 · v1.0
+          SkyOps · v1.0
         </div>
       </div>
     </aside>

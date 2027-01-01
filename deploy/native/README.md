@@ -1,4 +1,4 @@
-# 综合管理平台 - 原生 RDP / Guacamole 中转部署
+# SkyOps - 原生 RDP / Guacamole 中转部署
 
 ## 1. 架构
 
@@ -173,7 +173,7 @@ openssl pkey \
 chmod +x deploy/native/acme-deploy-hook.sh
 
 certbot renew --deploy-hook \
-  /opt/xiagaoxiagmu/deploy/native/acme-deploy-hook.sh
+  /www/wwwroot/skyops/src/deploy/native/acme-deploy-hook.sh
 ```
 
 如果证书不在 certbot 的 `RENEWED_LINEAGE` 目录，可显式传入：
@@ -391,7 +391,7 @@ ss -lntp
 
 升级前备份：
 
-- /etc/xiagaoxiagmu/guacd
+- /etc/skyops/guacd
 - /etc/stunnel/certs
 - TLS 证书
 - systemd 服务文件
@@ -458,18 +458,24 @@ openssl s_client \
 
 支持 Ubuntu/Debian（apt）和具备受支持软件源的 CentOS/Rocky（dnf/yum）。要求有 systemd、PostgreSQL 13+、Go 1.23+、Node.js 22.12+（或更新的 LTS）、Nginx。建议使用仍有安全更新的发行版；老旧 CentOS 仓库无法提供这些版本时须先升级系统或配置经过管理员审核的官方仓库。脚本不关闭 SELinux，也不修改现有防火墙或其他站点。若本机 PostgreSQL 默认鉴权不允许应用登录，仅新增专用数据库 + 专用角色 + 127.0.0.1/32 的 SCRAM 规则，备份原 pg_hba.conf 并在验证失败时恢复；不修改其他规则。
 
-Go 与 Node.js 包版本不足时，从各自官方 HTTPS 发布源下载安装，校验发布源给出的 SHA-256；生产环境建议固定经审查的工具链版本并预装。编译使用独立低权限用户 xiag-build，服务使用 xiagaoxiagmu。依赖下载须能访问 Go module/npm 官方源或组织配置的镜像。脚本不执行第三方安装管道。
+Go 与 Node.js 包版本不足时，从各自官方 HTTPS 发布源下载安装，校验发布源给出的 SHA-256；生产环境建议固定经审查的工具链版本并预装。编译使用独立低权限用户 skyops-build，服务使用 skyops。依赖下载须能访问 Go module/npm 官方源或组织配置的镜像。脚本不执行第三方安装管道。
 
 | 路径 | 用途 |
 | --- | --- |
-| /etc/xiagaoxiagmu/backend.env | root:root，0600，数据库密码、AES 主密钥和 JWT Secret |
-| /etc/xiagaoxiagmu | root:root，0700 |
-| /var/lib/xiagaoxiagmu/configs/config.yaml | 非秘密运行配置，root:服务组，0640 |
-| /opt/xiagaoxiagmu/releases/ | 已编译版本、静态包和 SQL 迁移 |
-| /opt/xiagaoxiagmu/current | 原子切换的当前发布链接 |
-| /var/www/xiagaoxiagmu | 指向当前前端静态产物的链接 |
-| /opt/xiagaoxiagmu/backups/ | 每次升级的数据库、旧程序、配置、密钥备份；0700 |
-| /var/www/.xiagaoxiagmu-maintenance | 升级维护标记，API/UI/WebSocket 暂时返回 503 |
+| /etc/skyops/backend.env | root:root，0600，数据库密码、AES 主密钥和 JWT Secret |
+| /etc/skyops | root:root，0700 |
+| /www/wwwroot/skyops | 应用根目录 |
+| /www/wwwroot/skyops/src | 源码 |
+| /www/wwwroot/skyops/releases/ | 已编译版本、静态包和 SQL 迁移 |
+| /www/wwwroot/skyops/current | 原子切换的当前发布链接（server、initadmin、rewrap、frontend/、migrations/） |
+| /www/wwwroot/skyops/current/frontend | Nginx / 宝塔站点根目录，当前前端静态产物 |
+| /www/wwwroot/skyops/data | 可写运行数据目录 |
+| /www/wwwroot/skyops/data/configs/config.yaml | 非秘密运行配置，root:服务组，0640 |
+| /www/wwwroot/skyops/data/known_hosts | SSH 主机指纹 |
+| /www/wwwroot/skyops/backups/ | 每次升级的数据库、旧程序、配置、密钥备份；0700 |
+| /www/wwwroot/skyops/.maintenance | 升级维护标记，API/UI/WebSocket 暂时返回 503 |
+
+宝塔面板部署请同时阅读 `deploy/bt/README.md`。密钥不得放入 `/www/wwwroot/skyops/current/frontend`。
 
 BACKEND_PORT 为 8080，必须绑定 127.0.0.1；Nginx 本地预览端口为 8090。公开管理端必须使用 TLS。未提供证书时不会公开登录入口。
 
@@ -494,7 +500,7 @@ BACKEND_PORT 为 8080，必须绑定 127.0.0.1；Nginx 本地预览端口为 809
 将 Batch 13 文件合入仓库后执行：
 
 ```bash
-cd /path/to/xiagaoxiagmu
+cd /www/wwwroot/skyops/src
 chmod +x deploy/native/install-master.sh deploy/native/upgrade-master.sh
 sudo bash deploy/native/install-master.sh --admin-username admin --admin-email admin@example.com
 ```
@@ -531,12 +537,12 @@ ssh -L 8090:127.0.0.1:8090 root@your-master
 sudo bash
 set +x
 set -a
-source /etc/xiagaoxiagmu/backend.env
+source /etc/skyops/backend.env
 set +a
 read -rs -p '新的管理员密码: ' ADMIN_PASSWORD
 printf '\n'
 printf '%s\n' "$ADMIN_PASSWORD" |
-  runuser -u xiagaoxiagmu -- /opt/xiagaoxiagmu/current/initadmin \
+  runuser -u skyops -- /www/wwwroot/skyops/current/initadmin \
     --username admin --email admin@example.com --password-stdin
 unset ADMIN_PASSWORD DATABASE_URL DB_PASSWORD DATABASE_PASSWORD MASTER_KEY JWT_SECRET
 exit
@@ -547,8 +553,8 @@ exit
 ## 4. 健康检查
 
 ```bash
-sudo systemctl status xiagaoxiagmu-backend --no-pager
-sudo journalctl -u xiagaoxiagmu-backend -n 100 --no-pager
+sudo systemctl status skyops-backend --no-pager
+sudo journalctl -u skyops-backend -n 100 --no-pager
 curl -fsS http://127.0.0.1:8080/api/v1/health
 curl -fsS http://127.0.0.1:8090/healthz
 sudo ss -lntp
@@ -587,18 +593,18 @@ sudo bash deploy/native/upgrade-master.sh --source /path/to/new-source
 sudo bash
 set +x
 set -a
-source /etc/xiagaoxiagmu/backend.env
+source /etc/skyops/backend.env
 set +a
-systemctl stop xiagaoxiagmu-backend.service
-install -m 0644 /dev/null /var/www/.xiagaoxiagmu-maintenance
+systemctl stop skyops-backend.service
+install -m 0644 /dev/null /www/wwwroot/skyops/.maintenance
 read -r -p '完整备份目录路径: ' BACKUP
 sha256sum -c "$BACKUP/database.dump.sha256"
 pg_restore --list "$BACKUP/database.dump" >/dev/null
-RESTORE_DB="xiagaoxiagmu_restore_$(date -u +%Y%m%d%H%M%S)"
-runuser -u postgres -- createdb --owner=xiagaoxiagmu "$RESTORE_DB"
+RESTORE_DB="skyops_restore_$(date -u +%Y%m%d%H%M%S)"
+runuser -u postgres -- createdb --owner=skyops "$RESTORE_DB"
 PGPASSWORD="$DB_PASSWORD" pg_restore --exit-on-error --single-transaction \
   --no-owner --no-privileges --host=127.0.0.1 --port=5432 \
-  --username=xiagaoxiagmu --dbname="$RESTORE_DB" "$BACKUP/database.dump"
+  --username=skyops --dbname="$RESTORE_DB" "$BACKUP/database.dump"
 printf '已恢复到新数据库：%s\n' "$RESTORE_DB"
 unset DB_PASSWORD DATABASE_PASSWORD DATABASE_URL MASTER_KEY JWT_SECRET
 exit

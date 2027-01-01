@@ -2,7 +2,7 @@
 
 set -Eeuo pipefail
 
-PROGRAM="xiagaoxiagmu-guacd-installer"
+PROGRAM="skyops-guacd-installer"
 
 GUACAMOLE_VERSION="${GUACAMOLE_VERSION:-1.6.0}"
 
@@ -18,9 +18,9 @@ TLS_KEY=""
 CLIENT_CA=""
 ALLOW_SOURCES="${RELAY_ALLOWED_SOURCES:-}"
 
-INSTALL_DIR="/opt/xiagaoxiagmu/guacd"
+INSTALL_DIR="/www/wwwroot/skyops/guacd"
 
-CONFIG_DIR="/etc/xiagaoxiagmu/guacd"
+CONFIG_DIR="/etc/skyops/guacd"
 
 TLS_CERT_DIR="/etc/stunnel/certs"
 
@@ -30,7 +30,7 @@ TLS_SERVICE_FILE="/etc/systemd/system/guacd-relay-tls.service"
 
 TLS_CONFIG_FILE="/etc/stunnel/guacd-relay.conf"
 
-LOG_FILE="/var/log/xiagaoxiagmu-guacd-install.log"
+LOG_FILE="/var/log/skyops-guacd-install.log"
 
 OS_ID=""
 OS_VERSION=""
@@ -330,7 +330,7 @@ build_guacamole_from_source() {
     log "Native package unavailable or incomplete. Building official source."
 
     local workdir
-    workdir="$(mktemp -d /tmp/xiagaoxiagmu-guacd.XXXXXX)"
+    workdir="$(mktemp -d /tmp/skyops-guacd.XXXXXX)"
 
     trap 'rm -rf "$workdir"' RETURN
 
@@ -520,12 +520,12 @@ install_stunnel_unit() {
         install -o root -g guacd -m 0644 "$CLIENT_CA" "$client_ca_file"
     elif [[ ! -f "$client_ca_file" ]]; then
         openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
-            -subj "/CN=xiagaoxiagmu-relay-client-ca" \
+            -subj "/CN=skyops-relay-client-ca" \
             -keyout "${TLS_CERT_DIR}/client-ca.key" \
             -out "$client_ca_file"
         chmod 0640 "${TLS_CERT_DIR}/client-ca.key"
         openssl req -newkey rsa:3072 -nodes -sha256 \
-            -subj "/CN=xiagaoxiagmu-control-plane" \
+            -subj "/CN=skyops-control-plane" \
             -keyout "${TLS_CERT_DIR}/client.key" \
             -out "${TLS_CERT_DIR}/client.csr"
         openssl x509 -req -in "${TLS_CERT_DIR}/client.csr" \
@@ -557,16 +557,16 @@ EOF
 
     IFS=',' read -r -a sources <<< "$ALLOW_SOURCES"
     if command -v iptables >/dev/null 2>&1; then
-        iptables -C INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j XIAG_RELAY 2>/dev/null ||
-            iptables -N XIAG_RELAY 2>/dev/null || true
-        iptables -F XIAG_RELAY 2>/dev/null || true
+        iptables -C INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j SKYOPS_RELAY 2>/dev/null ||
+            iptables -N SKYOPS_RELAY 2>/dev/null || true
+        iptables -F SKYOPS_RELAY 2>/dev/null || true
         for cidr in "${sources[@]}"; do
             [[ -n "$cidr" ]] || continue
-            iptables -A XIAG_RELAY -s "$cidr" -j ACCEPT
+            iptables -A SKYOPS_RELAY -s "$cidr" -j ACCEPT
         done
-        iptables -A XIAG_RELAY -j DROP
-        iptables -C INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j XIAG_RELAY 2>/dev/null ||
-            iptables -I INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j XIAG_RELAY
+        iptables -A SKYOPS_RELAY -j DROP
+        iptables -C INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j SKYOPS_RELAY 2>/dev/null ||
+            iptables -I INPUT -p tcp --dport "$TLS_LISTEN_PORT" -j SKYOPS_RELAY
     fi
 
     chmod 0640 "$TLS_CONFIG_FILE"

@@ -1,6 +1,6 @@
-# 综合管理平台
+# SkyOps
 
-统一管理 Linux 服务器、第三方面板及 CDN 系统的综合管理平台。
+SkyOps 运维中控：统一管理 Linux 服务器、第三方面板及 CDN 系统。
 
 ## 技术栈
 
@@ -28,16 +28,19 @@
 - systemd
 - Nginx
 - PostgreSQL
+- 宝塔面板（BT Panel）站点目录 `/www/wwwroot/skyops`
 
 本项目采用原生部署，不依赖 Docker 或 Docker Compose。
 
 ## Project Structure
 
 ```text
-xiagaoxiagmu/
+skyops/
 ├── backend/
 ├── frontend/
 ├── deploy/
+│   ├── native/
+│   └── bt/
 ├── .env.example
 ├── Makefile
 └── README.md
@@ -71,16 +74,16 @@ go mod tidy
 cp ../.env.example .env
 ```
 
-实际运行时，请将环境变量导入当前 Shell，或者通过 systemd\
+实际运行时，请将环境变量导入当前 Shell，或者通过 systemd
 的 EnvironmentFile 配置。
 
 创建 PostgreSQL 数据库：
 
 ```sql
-CREATE USER management WITH PASSWORD 'CHANGE_THIS_PASSWORD';
+CREATE USER skyops WITH PASSWORD 'CHANGE_THIS_PASSWORD';
 
-CREATE DATABASE management
-    OWNER management;
+CREATE DATABASE skyops
+    OWNER skyops;
 ```
 
 启动：
@@ -152,7 +155,7 @@ make frontend-build
 后端二进制：
 
 ```plaintext
-bin/xiagaoxiagmu
+bin/skyops
 ```
 
 前端静态文件：
@@ -202,10 +205,18 @@ backend/configs/config.yaml
 可以通过环境变量指定：
 
 ```bash
-CONFIG_FILE=/etc/xiagaoxiagmu/config.yaml
+CONFIG_FILE=/www/wwwroot/skyops/data/configs/config.yaml
 ```
 
 环境变量优先级高于 YAML 配置。
+
+生产密钥保存在：
+
+```plaintext
+/etc/skyops/backend.env
+```
+
+该文件权限为 `root:root`、`0600`，不得放入 `/www/wwwroot/skyops/current/frontend`。
 
 ## **Production Deployment**
 
@@ -216,6 +227,14 @@ CONFIG_FILE=/etc/xiagaoxiagmu/config.yaml
 3. systemd 管理后端进程。
 4. Nginx 托管前端静态文件。
 5. Nginx 反向代理 /api 和 /ws。
+
+应用根目录：
+
+```plaintext
+/www/wwwroot/skyops
+```
+
+宝塔面板部署步骤见 `deploy/bt/README.md`。原生安装脚本见 `deploy/native/`。
 
 禁止依赖 Docker 或 Docker Compose。
 

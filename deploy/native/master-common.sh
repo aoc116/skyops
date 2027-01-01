@@ -3,21 +3,22 @@
 set -Eeuo pipefail
 umask 077
 
-APP=xiagaoxiagmu
-APP_USER=xiagaoxiagmu
-BUILD_USER=xiag-build
-ROOT=/opt/xiagaoxiagmu
-STATE=/var/lib/xiagaoxiagmu
-CONFIG_DIR=/etc/xiagaoxiagmu
+APP=skyops
+APP_USER=skyops
+BUILD_USER=skyops-build
+ROOT=/www/wwwroot/skyops
+STATE=/www/wwwroot/skyops/data
+CONFIG_DIR=/etc/skyops
 ENV_FILE=$CONFIG_DIR/backend.env
-WEB=/var/www/xiagaoxiagmu
-MAINTENANCE=/var/www/.xiagaoxiagmu-maintenance
-UNIT=xiagaoxiagmu-backend.service
+WEB=/www/wwwroot/skyops/current/frontend
+MAINTENANCE=/www/wwwroot/skyops/.maintenance
+UNIT=skyops-backend.service
 BACKEND_PORT=8080
 PREVIEW_PORT=8090
-DB_NAME=xiagaoxiagmu
-DB_USER=xiagaoxiagmu
+DB_NAME=skyops
+DB_USER=skyops
 PG_SERVICE=${PG_SERVICE:-postgresql}
+SKIP_NGINX=${SKIP_NGINX:-false}
 STAGING=
 SOURCE_DIR=
 
@@ -29,12 +30,12 @@ require_root() {
     [[ -d /run/systemd/system ]] || die "需要原生 systemd 宿主机"
     command -v flock >/dev/null || die "缺少 flock"
     install -d -m 0755 /run/lock
-    exec 9>/run/lock/xiagaoxiagmu-deploy.lock
+    exec 9>/run/lock/skyops-deploy.lock
     flock -n 9 || die "已有安装或升级任务在运行"
 }
 
 clean_staging() {
-    if [[ -n $STAGING && $STAGING == /var/tmp/xiagaoxiagmu-build.* ]]; then
+    if [[ -n $STAGING && $STAGING == /var/tmp/skyops-build.* ]]; then
         rm -rf -- "$STAGING"
     fi
 }
@@ -53,7 +54,13 @@ install_packages() {
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
         apt-get install -y ca-certificates curl openssl tar gzip coreutils util-linux \
-            build-essential python3 python3-yaml postgresql postgresql-client nginx iproute2
+            build-essential python3 python3-yaml iproute2
+        if ! command -v psql >/dev/null; then
+            apt-get install -y postgresql postgresql-client
+        fi
+        if ! command -v nginx >/dev/null && [[ ! -x /www/server/nginx/sbin/nginx ]]; then
+            apt-get install -y nginx
+        fi
         if ! command -v go >/dev/null; then apt-get install -y golang-go || true; fi
         if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
             apt-get install -y nodejs npm || true
@@ -62,7 +69,13 @@ install_packages() {
         local pm
         pm=$(command -v dnf || command -v yum)
         "$pm" install -y ca-certificates curl openssl tar gzip coreutils util-linux \
-            gcc gcc-c++ make python3 python3-pyyaml postgresql postgresql-server nginx iproute
+            gcc gcc-c++ make python3 python3-pyyaml iproute
+        if ! command -v psql >/dev/null; then
+            "$pm" install -y postgresql postgresql-server
+        fi
+        if ! command -v nginx >/dev/null && [[ ! -x /www/server/nginx/sbin/nginx ]]; then
+            "$pm" install -y nginx
+        fi
         if ! command -v go >/dev/null; then "$pm" install -y golang || true; fi
         if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
             "$pm" install -y nodejs npm || true
@@ -153,21 +166,38 @@ ensure_users_dirs() {
         useradd --system --user-group --home-dir "$STATE" --shell "$nologin" "$APP_USER"
     id "$BUILD_USER" >/dev/null 2>&1 ||
         useradd --system --user-group --home-dir "$ROOT/build-home" --shell "$nologin" "$BUILD_USER"
-    install -d -o root -g root -m 0755 "$ROOT" "$ROOT/releases" /var/www
+    install -d -o root -g root -m 0755 /www /www/wwwroot "$ROOT" "$ROOT/releases" "$ROOT/src"
     install -d -o "$BUILD_USER" -g "$(id -gn "$BUILD_USER")" -m 0700 "$ROOT/build-home"
     install -d -o "$APP_USER" -g "$(id -gn "$APP_USER")" -m 0750 "$STATE"
     install -d -o root -g root -m 0700 "$CONFIG_DIR" "$ROOT/backups"
     install -d -o root -g "$(id -gn "$APP_USER")" -m 0750 "$STATE/configs"
+    chmod 0755 "$ROOT" "$ROOT/releases"
+}
+
+postgres_ready() {
+    runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1
 }
 
 start_postgres() {
-    if ! systemctl is-active --quiet "$PG_SERVICE"; then
-        if command -v postgresql-setup >/dev/null && [[ $PG_SERVICE == postgresql ]] &&
-            [[ ! -e /var/lib/pgsql/data/PG_VERSION ]]; then
-            postgresql-setup --initdb || postgresql-setup initdb
-        fi
-        systemctl enable --now "$PG_SERVICE"
+    if postgres_ready; then
+        :
+    else
+        local candidate
+        for candidate in "$PG_SERVICE" postgresql pgsql postgresql-16 postgresql-15 postgresql-14 postgresql-13; do
+            [[ -n $candidate ]] || continue
+            if systemctl list-unit-files "$candidate.service" >/dev/null 2>&1 ||
+                systemctl status "$candidate.service" >/dev/null 2>&1; then
+                if command -v postgresql-setup >/dev/null && [[ $candidate == postgresql ]] &&
+                    [[ ! -e /var/lib/pgsql/data/PG_VERSION ]]; then
+                    postgresql-setup --initdb || postgresql-setup initdb || true
+                fi
+                systemctl enable --now "$candidate.service" >/dev/null 2>&1 ||
+                    systemctl start "$candidate.service" >/dev/null 2>&1 || true
+                postgres_ready && break
+            fi
+        done
     fi
+    postgres_ready || die "无法连接本机 PostgreSQL；请确认宝塔或系统 PostgreSQL 已启动并监听 127.0.0.1:5432"
     local version
     version=$(runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SHOW server_version_num')
     [[ $version =~ ^[0-9]+$ && $version -ge 130000 ]] ||
@@ -284,15 +314,15 @@ configure_scoped_hba() {
     hba=$(runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SHOW hba_file')
     hba=$(realpath "$hba")
     [[ -f $hba ]] || die "无法定位 pg_hba.conf"
-    if grep -Fq '# xiagaoxiagmu-managed' "$hba"; then
+    if grep -Fq '# skyops-managed' "$hba"; then
         die "专用 SCRAM 认证规则已存在；请核对数据库密码和监听"
     fi
     saved=$(mktemp "$CONFIG_DIR/pg_hba.before.XXXXXX")
     cp -- "$hba" "$saved"
     chmod 0600 "$saved"
-    tmp=$(mktemp "$(dirname "$hba")/.xiagaoxiagmu-hba.XXXXXX")
+    tmp=$(mktemp "$(dirname "$hba")/.skyops-hba.XXXXXX")
     {
-        printf '# xiagaoxiagmu-managed\nhost %s %s 127.0.0.1/32 scram-sha-256\n' "$DB_NAME" "$DB_USER"
+        printf '# skyops-managed\nhost %s %s 127.0.0.1/32 scram-sha-256\n' "$DB_NAME" "$DB_USER"
         cat -- "$hba"
     } >"$tmp"
     chown --reference="$hba" "$tmp"
@@ -327,20 +357,21 @@ with open(src, encoding="utf-8") as f:
 if not isinstance(cfg, dict):
     raise SystemExit("Invalid config.example.yaml")
 app = cfg.setdefault("app", {})
+app["name"] = "skyops"
 app["environment"] = "production"
 migration = cfg.setdefault("migration", {})
-migration["directory"] = "/opt/xiagaoxiagmu/current/migrations"
+migration["directory"] = "/www/wwwroot/skyops/current/migrations"
 server = cfg.setdefault("server", {})
 server["host"] = "127.0.0.1"
 server["port"] = int(port)
 if "address" in server:
     server["address"] = "127.0.0.1:" + port
 db = cfg.setdefault("database", {})
-aliases = {"host":"127.0.0.1", "port":5432, "user":"xiagaoxiagmu",
-           "username":"xiagaoxiagmu", "name":"xiagaoxiagmu",
-           "dbname":"xiagaoxiagmu", "db_name":"xiagaoxiagmu",
-           "database":"xiagaoxiagmu", "sslmode":"disable", "ssl_mode":"disable",
-           "auto_migrate":False, "migrations_dir":"/opt/xiagaoxiagmu/current/migrations"}
+aliases = {"host":"127.0.0.1", "port":5432, "user":"skyops",
+           "username":"skyops", "name":"skyops",
+           "dbname":"skyops", "db_name":"skyops",
+           "database":"skyops", "sslmode":"disable", "ssl_mode":"disable",
+           "auto_migrate":False, "migrations_dir":"/www/wwwroot/skyops/current/migrations"}
 for key, value in aliases.items():
     if key in db or key == "auto_migrate":
         db[key] = value
@@ -355,7 +386,7 @@ PY
 }
 
 build_release() {
-    STAGING=$(mktemp -d /var/tmp/xiagaoxiagmu-build.XXXXXX)
+    STAGING=$(mktemp -d /var/tmp/skyops-build.XXXXXX)
     chmod 0700 "$STAGING"
     install -d -m 0700 "$STAGING/src" "$STAGING/out"
     # Copy only the build inputs. Do not use app secrets or the app user for builds.
@@ -406,12 +437,8 @@ activate_release() {
 }
 
 ensure_web_link() {
-    if [[ -e $WEB || -L $WEB ]]; then
-        [[ -L $WEB && $(readlink "$WEB") == "$ROOT/current/frontend" ]] ||
-            die "$WEB 已存在且不是本脚本管理的链接"
-    else
-        ln -s "$ROOT/current/frontend" "$WEB"
-    fi
+    [[ -d $ROOT/current/frontend && -f $ROOT/current/frontend/index.html ]] ||
+        die "当前发布缺少前端静态文件：$ROOT/current/frontend"
 }
 
 run_admin() {
@@ -450,17 +477,58 @@ maintenance_on() {
 }
 maintenance_off() { rm -f -- "$MAINTENANCE"; }
 
+nginx_bin() {
+    if command -v nginx >/dev/null; then
+        command -v nginx
+    elif [[ -x /www/server/nginx/sbin/nginx ]]; then
+        printf '%s\n' /www/server/nginx/sbin/nginx
+    else
+        return 1
+    fi
+}
+
+reload_nginx() {
+    local bin
+    bin=$(nginx_bin) || return 1
+    "$bin" -t || return 1
+    if systemctl is-active --quiet nginx; then
+        systemctl reload nginx || "$bin" -s reload
+    elif [[ -x /etc/init.d/nginx ]]; then
+        /etc/init.d/nginx reload || /etc/init.d/nginx start
+    else
+        "$bin" -s reload || "$bin"
+    fi
+}
+
+frontend_health_check() {
+    local tries=${1:-45}
+    if health_check "http://127.0.0.1:$PREVIEW_PORT/healthz" 2; then
+        return 0
+    fi
+    health_check "http://127.0.0.1:$BACKEND_PORT/api/v1/health" "$tries"
+}
+
 install_nginx() {
     local host=$1 cert=$2 key=$3
-    local file=/etc/nginx/conf.d/xiagaoxiagmu.conf tmp
+    if [[ $SKIP_NGINX == true ]]; then
+        info "已跳过 Nginx 写入；请按 deploy/bt/README.md 将站点根目录指向 $WEB"
+        return
+    fi
+    local conf_dir=/etc/nginx/conf.d
+    if [[ -d /www/server/panel/vhost/nginx ]]; then
+        conf_dir=/www/server/panel/vhost/nginx
+    elif [[ ! -d $conf_dir ]]; then
+        install -d -m 0755 "$conf_dir"
+    fi
+    local file=$conf_dir/skyops.conf tmp
     [[ $host =~ ^[A-Za-z0-9.-]+$ ]] || die "非法 Nginx 主机名"
     if [[ -n $cert || -n $key ]]; then
         [[ -n $cert && -n $key && -f $cert && -f $key ]] || die "必须同时提供 TLS 证书和私钥"
         [[ $cert =~ ^/[A-Za-z0-9_./-]+$ && $key =~ ^/[A-Za-z0-9_./-]+$ ]] || die "非法 TLS 路径"
     fi
-    tmp=$(mktemp /etc/nginx/conf.d/.xiagaoxiagmu.XXXXXX)
+    tmp=$(mktemp "$conf_dir/.skyops.XXXXXX")
     cat >"$tmp" <<NGINX
-map \$http_upgrade \$xiagaoxiagmu_connection_upgrade {
+map \$http_upgrade \$skyops_connection_upgrade {
     default upgrade;
     '' close;
 }
@@ -469,7 +537,7 @@ server {
     server_name localhost;
     root $WEB;
     index index.html;
-    include /etc/nginx/xiagaoxiagmu-locations.inc;
+    include /etc/nginx/skyops-locations.inc;
 }
 NGINX
     if [[ -n $cert ]]; then
@@ -482,11 +550,11 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
     root $WEB;
     index index.html;
-    include /etc/nginx/xiagaoxiagmu-locations.inc;
+    include /etc/nginx/skyops-locations.inc;
 }
 NGINX
     fi
-    local inc=/etc/nginx/xiagaoxiagmu-locations.inc
+    local inc=/etc/nginx/skyops-locations.inc
     if command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]]; then
         if ! semanage port -a -t http_port_t -p tcp "$PREVIEW_PORT" 2>/dev/null; then
             info "SELinux 预览端口已存在；若 Nginx 无法监听，请核对其端口类型"
@@ -521,7 +589,7 @@ location ~ ^/ws/(terminal|rdp)$ {
     proxy_pass http://127.0.0.1:$BACKEND_PORT;
     proxy_http_version 1.1;
     proxy_set_header Upgrade \$http_upgrade;
-    proxy_set_header Connection \$xiagaoxiagmu_connection_upgrade;
+    proxy_set_header Connection \$skyops_connection_upgrade;
     proxy_set_header Host \$host;
     proxy_set_header X-Real-IP \$remote_addr;
     proxy_set_header X-Forwarded-For \$remote_addr;
@@ -537,14 +605,9 @@ location / {
 NGINX
     chmod 0644 "$tmp" "$inc"
     mv -T "$tmp" "$file"
-    if ! nginx -t; then
+    if ! reload_nginx; then
         rm -f -- "$file" "$inc"
         die "Nginx 配置检查失败，未重载现有站点"
     fi
-    systemctl enable nginx
-    if systemctl is-active --quiet nginx; then
-        systemctl reload nginx
-    else
-        systemctl start nginx
-    fi
+    systemctl enable nginx >/dev/null 2>&1 || true
 }

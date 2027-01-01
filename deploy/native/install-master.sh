@@ -22,7 +22,9 @@ Usage: sudo bash deploy/native/install-master.sh [options]
   --admin-username NAME --admin-email EMAIL
   --password-stdin
   --with-local-guacd
+  --skip-nginx
 Without TLS, the management UI listens only at 127.0.0.1:8090.
+Use --skip-nginx on BT Panel hosts and configure the site with deploy/bt/README.md.
 Set INITADMIN_PASSWORD or use --password-stdin or an interactive hidden prompt.
 TXT
 }
@@ -38,6 +40,7 @@ while (($#)); do
             esac
             shift 2 ;;
         --with-local-guacd) with_guacd=true; shift ;;
+        --skip-nginx) SKIP_NGINX=true; shift ;;
         --password-stdin) password_stdin=true; shift ;;
         --help|-h) usage; exit 0 ;;
         *) usage; die "未知参数 $1" ;;
@@ -107,7 +110,7 @@ if $with_guacd; then
     [[ -f $SOURCE_DIR/deploy/native/install-guacd.sh ]] || die "缺少 Batch 9B install-guacd.sh"
     bash "$SOURCE_DIR/deploy/native/install-guacd.sh" --mode local
 fi
-install -m 0644 "$HERE/xiagaoxiagmu-backend.service" "/etc/systemd/system/$UNIT"
+install -m 0644 "$HERE/skyops-backend.service" "/etc/systemd/system/$UNIT"
 systemctl daemon-reload
 maintenance_on
 install_nginx "$host" "$tls_cert" "$tls_key"
@@ -119,14 +122,24 @@ if ! check_loopback_listener; then
     systemctl stop "$UNIT"
     die "后端未限定环回监听，已停止服务；核对 config.yaml 与环境变量"
 fi
-health_check "http://127.0.0.1:$PREVIEW_PORT/healthz" ||
-    die "Nginx 健康检查失败；维护状态已保留"
+if [[ $SKIP_NGINX == true ]]; then
+    health_check "http://127.0.0.1:$BACKEND_PORT/api/v1/health" ||
+        die "后端健康检查失败；维护状态已保留"
+else
+    frontend_health_check ||
+        die "Nginx 健康检查失败；维护状态已保留"
+fi
 maintenance_off
-info "管理平台部署完成，数据库健康"
-if [[ -n $tls_cert ]]; then
+info "SkyOps 部署完成，数据库健康"
+if [[ $SKIP_NGINX == true ]]; then
+    printf '请按 deploy/bt/README.md 将宝塔站点根目录指向 %s\n' "$WEB"
+elif [[ -n $tls_cert ]]; then
     printf '管理后台：https://%s/\n' "$host"
 else
     printf '管理后台：http://127.0.0.1:%s/（仅本机）\n' "$PREVIEW_PORT"
     printf '远程访问：ssh -L %s:127.0.0.1:%s 用户@服务器\n' "$PREVIEW_PORT" "$PREVIEW_PORT"
 fi
-printf '健康检查：http://127.0.0.1:%s/healthz\n' "$PREVIEW_PORT"
+if [[ $SKIP_NGINX != true ]]; then
+    printf '健康检查：http://127.0.0.1:%s/healthz\n' "$PREVIEW_PORT"
+fi
+printf '后端健康检查：http://127.0.0.1:%s/api/v1/health\n' "$BACKEND_PORT"

@@ -11,7 +11,7 @@ func newTestJWTManager(t *testing.T) *JWTManager {
 
 	manager, err := NewJWTManager(
 		bytes.Repeat([]byte{0x55}, 32),
-		"xiagaoxiagmu-test",
+		"skyops-test",
 		15*time.Minute,
 		7*24*time.Hour,
 	)
@@ -83,7 +83,7 @@ func TestJWTRejectInvalidToken(t *testing.T) {
 func TestJWTRejectExpiredToken(t *testing.T) {
 	manager, err := NewJWTManager(
 		bytes.Repeat([]byte{0x66}, 32),
-		"xiagaoxiagmu-test",
+		"skyops-test",
 		1*time.Millisecond,
 		1*time.Second,
 	)

@@ -461,9 +461,9 @@ set -Eeuo pipefail
 set +x
 umask 077
 
-BASE="/var/lib/xiagaoxiagmu-hardening"
-FW="/etc/xiagaoxiagmu-hardening"
-UNIT="/etc/systemd/system/xiagaoxiagmu-ssh-firewall@.service"
+BASE="/var/lib/skyops-hardening"
+FW="/etc/skyops-hardening"
+UNIT="/etc/systemd/system/skyops-ssh-firewall@.service"
 SSHD_CONFIG="/etc/ssh/sshd_config"
 
 die() {
@@ -811,8 +811,8 @@ After=network-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash /usr/local/sbin/xiagaoxiagmu-hardening --firewall-start %i
-ExecStop=/bin/bash /usr/local/sbin/xiagaoxiagmu-hardening --firewall-stop %i
+ExecStart=/bin/bash /usr/local/sbin/skyops-hardening --firewall-start %i
+ExecStop=/bin/bash /usr/local/sbin/skyops-hardening --firewall-stop %i
 
 [Install]
 WantedBy=multi-user.target
@@ -838,7 +838,7 @@ chmod 0700 "$JOB_DIR/manager.sh"
 
 install -o root -g root -m 0700 \
     "$JOB_DIR/manager.sh" \
-    /usr/local/sbin/xiagaoxiagmu-hardening
+    /usr/local/sbin/skyops-hardening
 
 nohup setsid bash -c '
     exec "$1" --watchdog "$2"
@@ -903,9 +903,9 @@ set -Eeuo pipefail
 set +x
 umask 077
 
-BASE="/var/lib/xiagaoxiagmu-hardening"
-FW="/etc/xiagaoxiagmu-hardening"
-UNIT="/etc/systemd/system/xiagaoxiagmu-ssh-firewall@.service"
+BASE="/var/lib/skyops-hardening"
+FW="/etc/skyops-hardening"
+UNIT="/etc/systemd/system/skyops-ssh-firewall@.service"
 SSHD_CONFIG="/etc/ssh/sshd_config"
 
 die() {
@@ -1005,7 +1005,7 @@ rollback() {
 
     if [[ "$FW_NEW" == "yes" ]]; then
         systemctl disable --now \
-            "xiagaoxiagmu-ssh-firewall@${TARGET_PORT}.service" \
+            "skyops-ssh-firewall@${TARGET_PORT}.service" \
             2>/dev/null || true
 
         firewall_remove "$TARGET_PORT" || true
@@ -1061,7 +1061,7 @@ confirm() {
         systemctl daemon-reload
 
         systemctl enable --now \
-            "xiagaoxiagmu-ssh-firewall@${TARGET_PORT}.service" ||
+            "skyops-ssh-firewall@${TARGET_PORT}.service" ||
             die "cannot persist SSH firewall service"
     fi
 

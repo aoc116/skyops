@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 # ACME deploy hook for relay TLS certificates.
 # Install with certbot, for example:
-#   certbot renew --deploy-hook /opt/xiagaoxiagmu/deploy/native/acme-deploy-hook.sh
+#   certbot renew --deploy-hook /www/wwwroot/skyops/src/deploy/native/acme-deploy-hook.sh
 #
 # Required environment:
 #   RELAY_TLS_CERT  renewed fullchain path

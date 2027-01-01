@@ -208,7 +208,7 @@ func Load() (*Config, error) {
 func defaultConfig() *Config {
 	return &Config{
 		App: AppConfig{
-			Name:        "xiagaoxiagmu",
+			Name:        "skyops",
 			Environment: "development",
 			Version:     "0.1.0",
 			Commit:      "development",
@@ -224,9 +224,9 @@ func defaultConfig() *Config {
 		Database: DatabaseConfig{
 			Host:            "127.0.0.1",
 			Port:            5432,
-			User:            "management",
+			User:            "skyops",
 			Password:        "",
-			Name:            "management",
+			Name:            "skyops",
 			SSLMode:         "disable",
 			MaxOpenConns:    50,
 			MaxIdleConns:    10,

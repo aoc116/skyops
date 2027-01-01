@@ -12,8 +12,8 @@
             <el-icon :size="32"><Monitor /></el-icon>
           </div>
 
-          <h1>综合管理平台</h1>
-          <p>统一服务器与基础设施管理中心</p>
+          <h1>SkyOps</h1>
+          <p>SkyOps 运维中控 · 统一服务器与基础设施管理</p>
 
           <div class="brand-features">
             <div>
@@ -42,7 +42,7 @@
             <div class="brand-logo">
               <el-icon :size="25"><Monitor /></el-icon>
             </div>
-            <span>综合管理平台</span>
+            <span>SkyOps</span>
           </div>
 
           <div class="form-heading">
@@ -102,7 +102,7 @@
 
           <div class="login-bottom">
             <span>安全 · 稳定 · 高效</span>
-            <span>© {{ currentYear }} 综合管理平台</span>
+            <span>© {{ currentYear }} SkyOps</span>
           </div>
         </div>
       </section>
