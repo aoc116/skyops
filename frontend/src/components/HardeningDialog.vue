@@ -5,8 +5,10 @@
     width="820px"
     top="4vh"
     destroy-on-close
+    :show-close="!executing"
+    :close-on-click-modal="!executing"
+    :close-on-press-escape="!executing"
     append-to-body
-    @opened="initialize"
     @closed="cleanup"
   >
     <div class="hardening-dialog">
@@ -36,6 +38,7 @@
           <el-form
             ref="formRef"
             :model="form"
+            :disabled="loadingPolicy || executing"
             :rules="rules"
             label-width="125px"
           >
@@ -135,8 +138,29 @@
                 inactive-text="关闭"
               />
               <span class="field-hint">
-                PermitRootLogin yes / PasswordAuthentication yes
+                关闭时保留现有 SSH 登录配置
               </span>
+            </el-form-item>
+
+            <el-form-item
+              v-if="osType === 'linux' && form.repair_ssh_login"
+              label="风险确认"
+              required
+            >
+              <div class="repair-confirm">
+                <el-alert
+                  type="warning"
+                  show-icon
+                  :closable="false"
+                  title="允许 root 使用密码登录会增加暴力破解风险"
+                  description="请先核对来源白名单，并确保有可用的控制台恢复通道。仅修改端口时请关闭此开关。"
+                />
+                <el-checkbox v-model="form.confirm_repair_ssh_login">
+                  我已确认将修改 sshd_config，开启
+                  <code>PermitRootLogin yes</code> 与
+                  <code>PasswordAuthentication yes</code>
+                </el-checkbox>
+              </div>
             </el-form-item>
 
             <el-form-item label="修改登录密码">
@@ -516,7 +540,7 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="visible = false">
+        <el-button :disabled="executing" @click="visible = false">
           关闭
         </el-button>
 
@@ -524,6 +548,7 @@
           v-if="activeTab === 'config' && !job"
           type="primary"
           :loading="executing"
+          :disabled="loadingPolicy"
           @click="executeHardening"
         >
           开始安全加固
@@ -546,7 +571,8 @@ import {
   computed,
   onBeforeUnmount,
   reactive,
-  ref
+  ref,
+  watch
 } from 'vue'
 import {
   ElMessage,
@@ -623,6 +649,9 @@ const activeTab = ref('config')
 const formRef = ref<FormInstance>()
 
 const policies = ref<HardeningPolicy[]>([])
+const loadingPolicy = ref(false)
+let dialogSession = 0
+let lastAssetID: number | undefined
 const history = ref<HardeningJob[]>([])
 
 const historyLoading = ref(false)
@@ -655,20 +684,30 @@ const countdown = ref(0)
 
 let countdownTimer: ReturnType<typeof setInterval> | undefined
 
-const form = reactive({
-  policy_id: undefined as number | undefined,
-  target_port: 2222,
-  allowed_cidrs: [] as string[],
-  repair_ssh_login: true,
-  change_password: false,
-  generate_password: true,
-  password: '',
-  password_length: 24,
-  username: 'Administrator',
-  delivery_mode: 'manual' as 'ssh' | 'manual',
-  watchdog_timeout_seconds: 240,
-  platform_source_ip: ''
-})
+function initialForm() {
+  return {
+    policy_id: undefined as number | undefined,
+    target_port: osType.value === 'windows' ? 3390 : 2222,
+    allowed_cidrs: [] as string[],
+    repair_ssh_login: false,
+    confirm_repair_ssh_login: false,
+    change_password: false,
+    generate_password: true,
+    password: '',
+    password_length: 24,
+    username: 'Administrator',
+    delivery_mode: 'manual' as 'ssh' | 'manual',
+    watchdog_timeout_seconds: 240,
+    platform_source_ip: ''
+  }
+}
+
+const form = reactive(initialForm())
+
+// A template may request repair, but it can never give consent.
+watch(() => form.repair_ssh_login, () => {
+  form.confirm_repair_ssh_login = false
+}, { flush: 'sync' })
 
 const rules: FormRules = {
   target_port: [
@@ -717,8 +756,8 @@ const applicablePolicies = computed(() => {
   const group = props.asset.group_name || ''
 
   return policies.value.filter(policy =>
-    policy.scope === 'global' ||
-    (policy.scope === 'group' && policy.group_name === group)
+    policy.enabled && (policy.scope === 'global' ||
+      (policy.scope === 'group' && policy.group_name === group))
   )
 })
 
@@ -791,51 +830,61 @@ function removeCIDR(value: string): void {
   )
 }
 
-async function initialize(): Promise<void> {
-  await Promise.all([
-    loadPolicies(),
-    refreshHistory()
-  ])
-
-  const defaultPolicy = applicablePolicies.value.find(
-    item => item.scope === 'group'
-  ) || applicablePolicies.value.find(
-    item => item.scope === 'global'
-  )
-
-  if (defaultPolicy) {
-    form.policy_id = defaultPolicy.id
-    applyPolicy(defaultPolicy.id)
+async function initialize(session: number): Promise<void> {
+  // Keep an unfinished job and its one-time script only for the same asset.
+  const resume = lastAssetID === props.asset.id &&
+    (job.value ? !isFinished(job.value.status) : !!scriptResult.value)
+  lastAssetID = props.asset.id
+  Object.assign(form, initialForm())
+  if (resume) {
+    activeTab.value = 'progress'
+    if (job.value?.rollback_available) startCountdown(job.value)
   } else {
-    form.target_port = osType.value === 'windows' ? 3390 : 2222
+    resetForNewJob()
   }
-
-  if (osType.value === 'windows' && form.delivery_mode === 'manual') {
-    form.change_password = false
-  }
-}
-
-async function loadPolicies(): Promise<void> {
+  selectedPolicy.value = undefined
+  policies.value = []
+  history.value = []
+  cidrInput.value = ''
+  passwordRules.value = ['upper', 'lower', 'digit', 'symbol']
+  loadingPolicy.value = true
+  void refreshHistory()
   try {
-    policies.value = await hardeningAPI.policies.list()
+    const result = await hardeningAPI.policies.list()
+    if (session !== dialogSession) return
+    policies.value = result
+    const defaults = applicablePolicies.value.filter(policy => policy.is_default)
+    const policy = defaults.find(item => item.scope === 'group') ||
+      defaults.find(item => item.scope === 'global')
+    if (policy) {
+      form.policy_id = policy.id
+      applyPolicy(policy.id)
+    }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (session === dialogSession) ElMessage.error(getErrorMessage(error))
+  } finally {
+    if (session === dialogSession) loadingPolicy.value = false
   }
 }
 
 function applyPolicy(id?: number): void {
-  const policy = policies.value.find(item => item.id === id)
-
+  form.confirm_repair_ssh_login = false
+  const policy = applicablePolicies.value.find(item => item.id === id)
   selectedPolicy.value = policy
-
-  if (!policy) return
+  if (!policy) {
+    form.policy_id = undefined
+    form.repair_ssh_login = false
+    form.change_password = false
+    form.password = ''
+    return
+  }
 
   form.target_port = osType.value === 'windows'
     ? policy.default_rdp_port
     : policy.default_ssh_port
 
   form.allowed_cidrs = [...policy.allowed_cidrs]
-  form.repair_ssh_login = policy.repair_ssh_login
+  form.repair_ssh_login = osType.value === 'linux' && policy.repair_ssh_login === true
   form.change_password = policy.change_password
   form.password_length = policy.password_length
   form.watchdog_timeout_seconds = policy.watchdog_timeout_seconds
@@ -853,6 +902,23 @@ function applyPolicy(id?: number): void {
 }
 
 function validateBeforeExecution(): boolean {
+  if (osType.value === 'linux' && form.repair_ssh_login && !form.confirm_repair_ssh_login) {
+    ElMessage.error('修复 SSH 登录配置前，请勾选风险确认框')
+    return false
+  }
+
+  if (!Number.isInteger(form.watchdog_timeout_seconds) ||
+      form.watchdog_timeout_seconds < 60 || form.watchdog_timeout_seconds > 900) {
+    ElMessage.error('看门狗超时必须为 60–900 秒之间的整数')
+    return false
+  }
+
+  if (form.change_password && form.generate_password &&
+      (!Number.isInteger(form.password_length) || form.password_length < 16 || form.password_length > 128)) {
+    ElMessage.error('自动生成的密码长度必须为 16–128 之间的整数')
+    return false
+  }
+
   if (form.allowed_cidrs.length === 0) {
     ElMessage.error('必须设置至少一个来源白名单')
     return false
@@ -903,20 +969,22 @@ function validateBeforeExecution(): boolean {
 }
 
 function buildRequest(): ExecuteHardeningRequest {
+  const repair = osType.value === 'linux' && form.repair_ssh_login
   return {
     policy_id: form.policy_id,
     os_type: osType.value,
     mode: osType.value === 'windows' ? 'rdp_ssh' : 'full',
     target_port: form.target_port,
     allowed_cidrs: [...form.allowed_cidrs],
-    repair_ssh_login: form.repair_ssh_login,
+    repair_ssh_login: repair,
+    confirm_repair_ssh_login: repair && form.confirm_repair_ssh_login,
     change_password: form.change_password,
     generate_password: form.change_password && form.generate_password,
     password: form.change_password && !form.generate_password
       ? form.password
       : undefined,
     password_length: form.password_length,
-    username: form.username,
+    username: osType.value === 'windows' ? form.username : undefined,
     watchdog_timeout_seconds: form.watchdog_timeout_seconds,
     platform_source_ip: form.platform_source_ip || undefined,
     delivery_mode: osType.value === 'windows'
@@ -926,15 +994,15 @@ function buildRequest(): ExecuteHardeningRequest {
 }
 
 async function executeHardening(): Promise<void> {
-  if (!formRef.value) return
-
+  if (!formRef.value || loadingPolicy.value || executing.value) return
+  const session = dialogSession
   const valid = await formRef.value.validate().catch(() => false)
 
-  if (!valid || !validateBeforeExecution()) return
+  if (session !== dialogSession || !valid || !validateBeforeExecution()) return
 
   try {
     await ElMessageBox.confirm(
-      `即将将 ${props.asset.name} 的远程端口调整为 ${form.target_port}，设备将启动 ${form.watchdog_timeout_seconds} 秒自动回滚保护。请确认已有可用恢复通道。`,
+      `即将把 ${props.asset.name} 的远程端口调整为 ${form.target_port}，设备将启动 ${form.watchdog_timeout_seconds} 秒自动回滚保护。请确认已有可用恢复通道。`,
       '确认执行首次安全加固',
       { type: 'warning' }
     )
@@ -942,6 +1010,7 @@ async function executeHardening(): Promise<void> {
     return
   }
 
+  if (session !== dialogSession || !visible.value || executing.value || !validateBeforeExecution()) return
   executing.value = true
 
   try {
@@ -958,6 +1027,7 @@ async function executeHardening(): Promise<void> {
       buildRequest()
     )
 
+    if (session !== dialogSession) return
     job.value = result
     activeTab.value = 'progress'
     startCountdown(result)
@@ -974,11 +1044,13 @@ async function executeHardening(): Promise<void> {
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
+    if (session === dialogSession) form.confirm_repair_ssh_login = false
     executing.value = false
   }
 }
 
 async function generateWindowsScript(): Promise<void> {
+  const session = dialogSession
   const result = await hardeningAPI.generateWindowsScript(
     props.asset.id,
     {
@@ -992,10 +1064,12 @@ async function generateWindowsScript(): Promise<void> {
     }
   )
 
+  if (session !== dialogSession) return
   scriptResult.value = result
   clearBatch15Receipt()
   batch15ReceiptExpiresAt.value = result.confirm_token_expires_at || null
   await refreshHistory()
+  if (session !== dialogSession) return
 
   const created = history.value.find(
     item => item.id === result.job_id
@@ -1133,6 +1207,7 @@ async function rollbackJob(): Promise<void> {
 }
 
 async function refreshHistory(): Promise<void> {
+  const session = dialogSession
   historyLoading.value = true
 
   try {
@@ -1144,6 +1219,7 @@ async function refreshHistory(): Promise<void> {
       }
     )
 
+    if (session !== dialogSession) return
     history.value = result.items || []
 
     if (job.value) {
@@ -1158,7 +1234,7 @@ async function refreshHistory(): Promise<void> {
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
-    historyLoading.value = false
+    if (session === dialogSession) historyLoading.value = false
   }
 }
 
@@ -1227,6 +1303,7 @@ function formatDate(value?: string | null): string {
 }
 
 function resetForNewJob(): void {
+  form.confirm_repair_ssh_login = false
   job.value = undefined
   scriptResult.value = undefined
   clearBatch15Receipt()
@@ -1234,18 +1311,49 @@ function resetForNewJob(): void {
   stopCountdown()
 }
 
+watch([visible, () => props.asset.id, osType], ([open]) => {
+  const session = ++dialogSession
+  form.confirm_repair_ssh_login = false
+  if (open) void initialize(session)
+}, { immediate: true })
+
 function cleanup(): void {
+  if (visible.value) return
   stopCountdown()
   form.password = ''
   clearBatch15Receipt()
 }
 
 onBeforeUnmount(() => {
+  dialogSession++
   stopCountdown()
 })
 </script>
 
 <style scoped>
+.repair-confirm {
+  width: 100%;
+  min-width: 0;
+}
+
+.repair-confirm .el-checkbox {
+  align-items: flex-start;
+  height: auto;
+  max-width: 100%;
+  margin: 10px 0 0;
+}
+
+.repair-confirm :deep(.el-checkbox__input) {
+  margin-top: 4px;
+}
+
+.repair-confirm :deep(.el-checkbox__label) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+
 .hardening-dialog {
   min-height: 420px;
 }

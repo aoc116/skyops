@@ -203,6 +203,7 @@
         >
           <el-input
             v-model="form.group_name"
+            maxlength="128"
             placeholder="输入资产分组名称"
           />
         </el-form-item>
@@ -284,7 +285,7 @@
         <el-form-item label="修复登录配置">
           <el-switch v-model="form.repair_ssh_login" />
           <span class="inline-hint">
-            PermitRootLogin / PasswordAuthentication
+            仅适用于 Linux，每次执行前仍需单独确认允许 root 密码登录。
           </span>
         </el-form-item>
 
@@ -439,7 +440,7 @@ const form = reactive<HardeningPolicyRequest>({
   default_ssh_port: 2222,
   default_rdp_port: 3390,
   allowed_cidrs: [],
-  repair_ssh_login: true,
+  repair_ssh_login: false,
   change_password: false,
   password_length: 24,
   password_require_upper: true,
@@ -451,7 +452,7 @@ const form = reactive<HardeningPolicyRequest>({
 
 const rules: FormRules = {
   name: [
-    { required: true, message: '请输入模板名称', trigger: 'blur' }
+    { required: true, whitespace: true, message: '请输入模板名称', trigger: 'blur' }
   ],
   group_name: [
     {
@@ -545,7 +546,7 @@ function resetForm(): void {
     default_ssh_port: 2222,
     default_rdp_port: 3390,
     allowed_cidrs: [],
-    repair_ssh_login: true,
+    repair_ssh_login: false,
     change_password: false,
     password_length: 24,
     password_require_upper: true,
