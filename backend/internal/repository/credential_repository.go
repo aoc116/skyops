@@ -84,10 +84,32 @@ func (r *CredentialRepository) List(
 	pageSize int,
 	assetID *int64,
 ) ([]models.Credential, int64, error) {
+	return r.ListForUser(ctx, 0, page, pageSize, assetID)
+}
+
+// ListForUser applies the same visibility rules as credentialVisible before
+// counting and paging. User 0 is the existing trusted internal List path.
+func (r *CredentialRepository) ListForUser(ctx context.Context, userID int64, page, pageSize int, assetID *int64) ([]models.Credential, int64, error) {
 	var items []models.Credential
 	var total int64
 
-	query := r.db.WithContext(ctx).Model(&models.Credential{})
+	// Delete marks status=0. Match GetByID and exclude these rows from both
+	// the total and the page without changing the stored encrypted record.
+	query := r.db.WithContext(ctx).Model(&models.Credential{}).Where("credentials.status = ?", 1)
+	if userID != 0 {
+		query = query.Where(`EXISTS (
+    SELECT 1 FROM users u
+    WHERE u.id = ? AND u.status = 1 AND u.deleted_at IS NULL
+      AND (u.is_superuser OR EXISTS (
+        SELECT 1 FROM assets a
+        WHERE a.id = credentials.asset_id AND a.deleted_at IS NULL
+          AND (a.created_by = u.id OR EXISTS (
+            SELECT 1 FROM user_asset_groups g
+            WHERE g.user_id = u.id AND g.group_id = a.group_id
+          ))
+      ))
+  )`, userID)
+	}
 
 	if assetID != nil {
 		query = query.Where("asset_id = ?", *assetID)

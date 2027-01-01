@@ -39,8 +39,6 @@
           placeholder="搜索凭证名称或用户名"
           :prefix-icon="Search"
           style="width: 260px"
-          @keyup.enter="loadCredentials"
-          @clear="loadCredentials"
         />
 
         <el-select
@@ -48,7 +46,6 @@
           clearable
           placeholder="全部凭证类型"
           style="width: 200px"
-          @change="loadCredentials"
         >
           <el-option
             v-for="item in credentialTypes"
@@ -79,7 +76,7 @@
         :data="filteredItems"
         row-key="id"
         stripe
-        empty-text="暂无凭证"
+        :empty-text="loadFailed ? '凭证加载失败，请重新查询' : items.length ? '没有符合筛选条件的凭证' : '暂无可见凭证，请添加凭证或联系管理员确认权限'"
       >
         <el-table-column label="凭证名称" min-width="190">
           <template #default="{ row }">
@@ -112,7 +109,7 @@
         <el-table-column label="凭证内容" min-width="155">
           <template #default="{ row }">
             <span class="masked-value">
-              {{ row.masked_value || '••••••••' }}
+              {{ row.secret_configured === false ? '未配置' : '••••••••' }}
             </span>
             <el-tooltip content="凭证明文不可查看">
               <el-icon class="lock-icon"><Lock /></el-icon>
@@ -120,10 +117,10 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="关联资产" min-width="115">
+        <el-table-column label="限定资产" min-width="115">
           <template #default="{ row }">
             <span v-if="row.asset_id">资产 #{{ row.asset_id }}</span>
-            <el-tag v-else type="info" size="small">未绑定</el-tag>
+            <el-tag v-else type="info" size="small">未限定</el-tag>
           </template>
         </el-table-column>
 
@@ -176,11 +173,12 @@
       :title="editing ? '编辑凭证' : '添加凭证'"
       width="540px"
       destroy-on-close
+      @closed="resetForm"
     >
       <el-alert
         v-if="editing"
         title="安全提示"
-        description="原始凭证明文不可读取。若不需要更换密钥，请将密钥输入框留空。"
+        description="保存时必须重新输入原密码或密钥，或输入新值进行替换。系统不会回显原内容。"
         type="info"
         :closable="false"
         show-icon
@@ -230,10 +228,19 @@
         <el-form-item label="密钥或密码" prop="secret">
           <el-input
             v-model="form.secret"
+            v-if="form.credential_type !== 'ssh_private_key'"
             type="password"
             show-password
             autocomplete="new-password"
-            :placeholder="editing ? '留空表示不更换密钥' : '请输入需要加密保存的凭证'"
+            :placeholder="editing ? '请重新输入原密码或密钥，或填写新值' : '请输入需要加密保存的凭证'"
+          />
+          <el-input
+            v-else
+            v-model="form.secret"
+            type="textarea"
+            :rows="5"
+            autocomplete="off"
+            placeholder="请粘贴完整 SSH 私钥，保留原有换行"
           />
           <div class="field-hint">
             <el-icon><Lock /></el-icon>
@@ -241,14 +248,6 @@
           </div>
         </el-form-item>
 
-        <el-form-item label="说明">
-          <el-input
-            v-model="form.description"
-            type="textarea"
-            :rows="3"
-            maxlength="500"
-          />
-        </el-form-item>
       </el-form>
 
       <template #footer>
@@ -281,8 +280,7 @@ import {
 import {
   credentialsAPI,
   type CredentialInput,
-  type CredentialMetadata,
-  type CredentialUpdate
+  type CredentialMetadata
 } from '../api/modules'
 
 import { useAuthStore } from '../stores/auth'
@@ -291,6 +289,7 @@ import { getErrorMessage } from '../api/http'
 const auth = useAuthStore()
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const saving = ref(false)
 const items = ref<CredentialMetadata[]>([])
 
@@ -307,7 +306,7 @@ const form = reactive({
   credential_type: 'ssh_password',
   username: '',
   secret: '',
-  description: ''
+  asset_id: null as number | null
 })
 
 const credentialTypes = [
@@ -316,13 +315,13 @@ const credentialTypes = [
   { value: 'ssh_passphrase', label: 'SSH 私钥口令' },
   { value: 'panel_api_key', label: '管理面板 API Key' },
   { value: 'cdn_api_key', label: 'CDN API Key' },
-  { value: 'api_key', label: '通用 API Key' },
-  { value: 'password', label: '通用密码' }
+  { value: 'panel_password', label: '管理面板密码' },
+  { value: 'rdp_password', label: 'RDP 密码' }
 ]
 
 const rules: FormRules = {
   name: [
-    { required: true, message: '请输入凭证名称', trigger: 'blur' }
+    { required: true, whitespace: true, message: '请输入凭证名称', trigger: 'blur' }
   ],
   credential_type: [
     { required: true, message: '请选择凭证类型', trigger: 'change' }
@@ -330,8 +329,10 @@ const rules: FormRules = {
   secret: [
     {
       validator: (_rule, value: string, callback) => {
-        if (!editing.value && !value) {
-          callback(new Error('请输入凭证内容'))
+        if (!value) {
+          callback(new Error(editing.value ? '请重新输入原密码或密钥，或填写新值' : '请输入凭证内容'))
+        } else if (new TextEncoder().encode(value).length > 65536) {
+          callback(new Error('凭证内容不能超过 65536 字节'))
         } else {
           callback()
         }
@@ -372,15 +373,23 @@ function formatDate(value?: string): string {
   return date.toLocaleString('zh-CN')
 }
 
+let listRequest = 0
+
 async function loadCredentials(): Promise<void> {
+  const request = ++listRequest
   loading.value = true
+  loadFailed.value = false
 
   try {
-    items.value = await credentialsAPI.list()
+    const data = await credentialsAPI.list()
+    if (request === listRequest) items.value = data
   } catch (error) {
+    if (request !== listRequest) return
+    items.value = []
+    loadFailed.value = true
     ElMessage.error(getErrorMessage(error))
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
@@ -396,7 +405,7 @@ function resetForm(): void {
     credential_type: 'ssh_password',
     username: '',
     secret: '',
-    description: ''
+    asset_id: null
   })
 }
 
@@ -416,7 +425,7 @@ function openEdit(row: CredentialMetadata): void {
     credential_type: row.credential_type,
     username: row.username || '',
     secret: '',
-    description: row.description || ''
+    asset_id: row.asset_id ?? null
   })
 
   dialogVisible.value = true
@@ -431,28 +440,17 @@ async function saveCredential(): Promise<void> {
   saving.value = true
 
   try {
+    const payload: CredentialInput = {
+      name: form.name.trim(),
+      credential_type: form.credential_type,
+      username: form.username.trim(),
+      secret: form.secret,
+      asset_id: form.asset_id
+    }
     if (editing.value) {
-      const payload: CredentialUpdate = {
-        name: form.name.trim(),
-        username: form.username.trim(),
-        description: form.description
-      }
-
-      if (form.secret) {
-        payload.secret = form.secret
-      }
-
       await credentialsAPI.update(editingID.value, payload)
       ElMessage.success('凭证更新成功')
     } else {
-      const payload: CredentialInput = {
-        name: form.name.trim(),
-        credential_type: form.credential_type,
-        username: form.username.trim(),
-        secret: form.secret,
-        description: form.description
-      }
-
       await credentialsAPI.create(payload)
       ElMessage.success('凭证创建成功')
     }
