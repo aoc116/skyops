@@ -1,550 +1,275 @@
 #!/usr/bin/env bash
-# Sourced only by the two root deployment entrypoints.
 set -Eeuo pipefail
 umask 077
-
-APP=xiagaoxiagmu
-APP_USER=xiagaoxiagmu
-BUILD_USER=xiag-build
-ROOT=/opt/xiagaoxiagmu
-STATE=/var/lib/xiagaoxiagmu
-CONFIG_DIR=/etc/xiagaoxiagmu
-ENV_FILE=$CONFIG_DIR/backend.env
-WEB=/var/www/xiagaoxiagmu
-MAINTENANCE=/var/www/.xiagaoxiagmu-maintenance
-UNIT=xiagaoxiagmu-backend.service
-BACKEND_PORT=8080
-PREVIEW_PORT=8090
-DB_NAME=xiagaoxiagmu
-DB_USER=xiagaoxiagmu
-PG_SERVICE=${PG_SERVICE:-postgresql}
-STAGING=
-SOURCE_DIR=
-
-die() { printf '错误：%s\n' "$*" >&2; exit 1; }
-info() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
-
-require_root() {
-    [[ $EUID -eq 0 ]] || die "请使用 root 或 sudo 运行"
-    [[ -d /run/systemd/system ]] || die "需要原生 systemd 宿主机"
-    command -v flock >/dev/null || die "缺少 flock"
-    install -d -m 0755 /run/lock
-    exec 9>/run/lock/xiagaoxiagmu-deploy.lock
-    flock -n 9 || die "已有安装或升级任务在运行"
+APP=/www/wwwroot/skyops
+SRC=$APP/src
+DATA=$APP/data
+RELS=$APP/releases
+BACK=$APP/backups
+CURRENT=$APP/current
+ENVFILE=/etc/skyops/backend.env
+UNIT=skyops-backend.service
+UNITFILE=/etc/systemd/system/$UNIT
+COMMON=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+runtime() { python3 -I "$COMMON/runtime.py" "$@"; }
+die() { printf 'SkyOps 错误 %s\n' "$*" >&2; exit 1; }
+prerequisites() {
+    [[ $EUID == 0 ]] || die '需要 root 权限'
+    local c
+    for c in python3 go node npm runuser flock systemctl curl ss tar; do
+        command -v "$c" >/dev/null || die "缺少 $c"
+    done
+    python3 -I -c 'import yaml' || die '请先安装 python3-yaml 或 python3-pyyaml'
+    [[ $(readlink -f "$SRC") == "$SRC" && -f $SRC/backend/go.mod ]] || die "请先将完整源码放入 $SRC"
+    grep -Eq '^module[[:space:]]+github\.com/aoc116/xiagaoxiagmu/backend[[:space:]]*$' "$SRC/backend/go.mod" || die 'Go module 不符'
+    grep -Eq '^go[[:space:]]+1\.26\.0[[:space:]]*$' "$SRC/backend/go.mod" || die 'go.mod 版本不符'
+    local gov
+    gov=$(cd / && GOTOOLCHAIN=local go env GOVERSION)
+    [[ $gov =~ ^go1\.([0-9]+) && ${BASH_REMATCH[1]} -ge 26 ]] || die '需要 Go 1.26 或更高版本'
+    node -e 'if (+process.versions.node.split(".")[0]<20)process.exit(1)' || die '请使用符合项目 engine 的 Node.js 20 或更高版本'
+    [[ -e $SRC/frontend/package-lock.json || -e $SRC/frontend/npm-shrinkwrap.json ]] || echo '未发现锁文件，首次构建使用 npm install'
 }
-
-clean_staging() {
-    if [[ -n $STAGING && $STAGING == /var/tmp/xiagaoxiagmu-build.* ]]; then
-        rm -rf -- "$STAGING"
+layout() {
+    local d account
+    for d in /www /www/wwwroot "$APP" "$RELS" "$DATA" "$DATA/configs" "$BACK" /etc/skyops "$CURRENT"; do
+        [[ $d == "$CURRENT" || ! -L $d ]] || die "目录不能是链接 $d"
+    done
+    for account in skyops skyops-build; do
+        getent group "$account" >/dev/null || groupadd --system "$account"
+        id "$account" >/dev/null 2>&1 || useradd --system --gid "$account" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$account"
+        [[ $(id -u "$account") != 0 && $(id -gn "$account") == "$account" ]] || die '系统账号冲突'
+    done
+    install -d -o root -g root -m 0711 "$APP" "$RELS"
+    [[ ! -L $DATA/configs/config.yaml ]] || die '配置文件不能为链接'
+    chown root:root "$SRC"
+    chmod 0700 "$SRC"
+    install -d -o root -g root -m 0700 "$BACK" /etc/skyops
+    install -d -o root -g skyops -m 1770 "$DATA"
+    install -d -o root -g skyops -m 0750 "$DATA/configs"
+    [[ ! -L $DATA/known_hosts ]] || die 'known_hosts 不能是链接'
+    if [[ ! -e $DATA/known_hosts && ( -L $CURRENT || -e $ENVFILE ) ]]; then
+        die '已有运行配置缺失 known_hosts，请先从可信备份恢复原文件'
     fi
-}
-trap clean_staging EXIT
-
-check_source() {
-    SOURCE_DIR=$(realpath "$1")
-    [[ -f $SOURCE_DIR/backend/go.mod && -f $SOURCE_DIR/frontend/package.json ]] ||
-        die "源码目录必须包含 backend/go.mod 与 frontend/package.json"
-    [[ -f $SOURCE_DIR/backend/cmd/initadmin/main.go ]] || die "缺少 Batch 13 initadmin"
-    [[ -d $SOURCE_DIR/backend/migrations ]] || die "缺少迁移目录"
-}
-
-install_packages() {
-    if command -v apt-get >/dev/null; then
-        export DEBIAN_FRONTEND=noninteractive
-        apt-get update
-        apt-get install -y ca-certificates curl openssl tar gzip coreutils util-linux \
-            build-essential python3 python3-yaml postgresql postgresql-client nginx iproute2
-        if ! command -v go >/dev/null; then apt-get install -y golang-go || true; fi
-        if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
-            apt-get install -y nodejs npm || true
-        fi
-    elif command -v dnf >/dev/null || command -v yum >/dev/null; then
-        local pm
-        pm=$(command -v dnf || command -v yum)
-        "$pm" install -y ca-certificates curl openssl tar gzip coreutils util-linux \
-            gcc gcc-c++ make python3 python3-pyyaml postgresql postgresql-server nginx iproute
-        if ! command -v go >/dev/null; then "$pm" install -y golang || true; fi
-        if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
-            "$pm" install -y nodejs npm || true
-        fi
-        if command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]]; then
-            "$pm" install -y policycoreutils-python-utils ||
-                "$pm" install -y policycoreutils-python
-        fi
-    else
-        die "仅支持 apt、dnf、yum 系统"
+    if [[ ! -e $DATA/known_hosts ]]; then
+        runuser -u skyops -- touch "$DATA/known_hosts"
     fi
+    [[ -f $DATA/known_hosts && $(stat -c '%h' "$DATA/known_hosts") == 1 ]] || die 'known_hosts 文件异常'
+    chown --no-dereference skyops:skyops "$DATA/known_hosts"
+    runuser -u skyops -- chmod 0600 "$DATA/known_hosts"
 }
-
-ensure_toolchains() {
-    local goarch nodearch
-    case "$(uname -m)" in
-        x86_64) goarch=amd64; nodearch=x64 ;;
-        aarch64|arm64) goarch=arm64; nodearch=arm64 ;;
-        *) die "自动工具链安装仅支持 x86_64 / aarch64" ;;
-    esac
-    install -d -m 0755 "$ROOT/toolchains"
-    export PATH="$ROOT/toolchains/go/bin:$ROOT/toolchains/node/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin"
-    if ! go env GOVERSION 2>/dev/null | grep -Eq '^go(1\.(2[3-9]|[3-9][0-9])|[2-9]\.[0-9]+)\.'; then
-        info "安装官方 Go 稳定版并校验 SHA256"
-        python3 - "$ROOT/toolchains" "$goarch" <<'PY'
-import hashlib, json, os, shutil, subprocess, sys, tempfile, urllib.request
-root, arch = sys.argv[1:]
-with urllib.request.urlopen("https://go.dev/dl/?mode=json", timeout=60) as fp:
-    releases = json.load(fp)
-item = next(f for r in releases if r.get("stable")
-            for f in r["files"] if f["os"] == "linux" and f["arch"] == arch and f["kind"] == "archive")
-with tempfile.TemporaryDirectory(dir=root) as tmp:
-    path = os.path.join(tmp, item["filename"])
-    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
-                    "--proto", "=https", "--retry", "3", "--output", path,
-                    "https://go.dev/dl/" + item["filename"]], check=True)
-    with open(path, "rb") as fp:
-        digest = hashlib.file_digest(fp, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(fp.read()).hexdigest()
-    if digest != item["sha256"]:
-        raise SystemExit("Go checksum mismatch")
-    subprocess.run(["tar", "-xzf", path, "-C", tmp], check=True)
-    target = os.path.join(root, "go")
-    if os.path.exists(target):
-        shutil.rmtree(target)
-    os.rename(os.path.join(tmp, "go"), target)
-PY
-    fi
-    if ! node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22||(major===22&&minor>=12)?0:1)' 2>/dev/null ||
-       ! command -v npm >/dev/null; then
-        info "安装官方 Node.js LTS 并校验 SHA256"
-        python3 - "$ROOT/toolchains" "$nodearch" <<'PY'
-import hashlib, json, os, shutil, subprocess, sys, tempfile, urllib.request
-root, arch = sys.argv[1:]
-with urllib.request.urlopen("https://nodejs.org/dist/index.json", timeout=60) as fp:
-    versions = json.load(fp)
-release = next(r for r in versions if r.get("lts") and
-               int(r["version"].split(".")[0][1:]) >= 22 and "linux-" + arch in r["files"])
-version = release["version"]
-name = "node-" + version + "-linux-" + arch
-base = "https://nodejs.org/dist/" + version + "/"
-with tempfile.TemporaryDirectory(dir=root) as tmp:
-    file = name + ".tar.gz"
-    with urllib.request.urlopen(base + "SHASUMS256.txt", timeout=60) as fp:
-        sums = dict((line.split()[1], line.split()[0]) for line in fp.read().decode().splitlines() if len(line.split()) == 2)
-    path = os.path.join(tmp, file)
-    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
-                    "--proto", "=https", "--retry", "3", "--output", path, base + file], check=True)
-    with open(path, "rb") as fp:
-        digest = hashlib.sha256(fp.read()).hexdigest()
-    if digest != sums[file]:
-        raise SystemExit("Node.js checksum mismatch")
-    subprocess.run(["tar", "-xzf", path, "-C", tmp], check=True)
-    target = os.path.join(root, "node")
-    if os.path.exists(target):
-        shutil.rmtree(target)
-    os.rename(os.path.join(tmp, name), target)
-PY
-    fi
-    go version
-    node --version
-    npm --version
-}
-
-ensure_users_dirs() {
-    local nologin
-    nologin=$(command -v nologin || printf '/sbin/nologin')
-    id "$APP_USER" >/dev/null 2>&1 ||
-        useradd --system --user-group --home-dir "$STATE" --shell "$nologin" "$APP_USER"
-    id "$BUILD_USER" >/dev/null 2>&1 ||
-        useradd --system --user-group --home-dir "$ROOT/build-home" --shell "$nologin" "$BUILD_USER"
-    install -d -o root -g root -m 0755 "$ROOT" "$ROOT/releases" /var/www
-    install -d -o "$BUILD_USER" -g "$(id -gn "$BUILD_USER")" -m 0700 "$ROOT/build-home"
-    install -d -o "$APP_USER" -g "$(id -gn "$APP_USER")" -m 0750 "$STATE"
-    install -d -o root -g root -m 0700 "$CONFIG_DIR" "$ROOT/backups"
-    install -d -o root -g "$(id -gn "$APP_USER")" -m 0750 "$STATE/configs"
-}
-
-start_postgres() {
-    if ! systemctl is-active --quiet "$PG_SERVICE"; then
-        if command -v postgresql-setup >/dev/null && [[ $PG_SERVICE == postgresql ]] &&
-            [[ ! -e /var/lib/pgsql/data/PG_VERSION ]]; then
-            postgresql-setup --initdb || postgresql-setup initdb
-        fi
-        systemctl enable --now "$PG_SERVICE"
-    fi
-    local version
-    version=$(runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SHOW server_version_num')
-    [[ $version =~ ^[0-9]+$ && $version -ge 130000 ]] ||
-        die "需要 PostgreSQL 13+，请启用受支持的软件源并安装较新版本"
-}
-
-load_env() {
-    [[ -f $ENV_FILE && ! -L $ENV_FILE ]] || die "缺少 backend.env"
-    [[ $(stat -c '%u:%a' "$ENV_FILE") == 0:600 ]] || die "backend.env 必须为 root:0600"
-    # Only our root-owned, shell-compatible generated environment is sourced.
-    set -a
-    # shellcheck disable=SC1090
-    source "$ENV_FILE"
-    set +a
-    : "${DATABASE_URL:?缺少 DATABASE_URL}"
-    : "${MASTER_KEY:?缺少 MASTER_KEY}"
-    : "${JWT_SECRET:?缺少 JWT_SECRET}"
-    : "${DB_PASSWORD:?缺少 DB_PASSWORD}"
-}
-
-make_env() {
-    if [[ -e $ENV_FILE ]]; then
-        load_env
-        return
-    fi
-    local tmp master jwt dbpw
-    master=$(openssl rand -base64 32)
-    jwt=$(openssl rand -hex 48)
-    dbpw=$(openssl rand -hex 32)
-    tmp=$(mktemp "$CONFIG_DIR/.backend.env.XXXXXX")
-    chmod 0600 "$tmp"
-    cat >"$tmp" <<ENV
-MASTER_KEY=base64:$master
-JWT_SECRET=hex:$jwt
-DATABASE_URL=postgres://$DB_USER:$dbpw@127.0.0.1:5432/$DB_NAME?sslmode=disable
-DB_HOST=127.0.0.1
-DB_PORT=5432
-DB_USER=$DB_USER
-DB_USERNAME=$DB_USER
-DB_PASSWORD=$dbpw
-DB_NAME=$DB_NAME
-DB_SSLMODE=disable
-DATABASE_HOST=127.0.0.1
-DATABASE_PORT=5432
-DATABASE_USER=$DB_USER
-DATABASE_USERNAME=$DB_USER
-DATABASE_PASSWORD=$dbpw
-DATABASE_NAME=$DB_NAME
-DATABASE_SSLMODE=disable
-DB_AUTO_MIGRATE=false
-DATABASE_AUTO_MIGRATE=false
-AUTO_MIGRATE=false
-APP_ENV=production
-APP_ENVIRONMENT=production
-GIN_MODE=release
-SERVER_HOST=127.0.0.1
-SERVER_PORT=$BACKEND_PORT
-CONFIG_PATH=$STATE/configs/config.yaml
-CONFIG_FILE=$STATE/configs/config.yaml
-MIGRATION_DIR=$ROOT/current/migrations
-SSH_KNOWN_HOSTS=$STATE/known_hosts
-SSH_HOST_KEY_POLICY=tofu
-TRUSTED_PROXIES=127.0.0.1,::1
-ENV
-    install -o "$APP_USER" -g "$(id -gn "$APP_USER")" -m 0600 /dev/null "$STATE/known_hosts"
-    mv -T "$tmp" "$ENV_FILE"
-    load_env
-}
-
-provision_database() {
-    # SCRAM verifier is constructed locally: the clear DB password is not
-    # embedded in psql arguments or administrative SQL statements.
-    local verifier
-    verifier=$(python3 - <<'PY'
-import base64, hashlib, hmac, os
-enc = lambda b: base64.b64encode(b).decode()
-salt = os.urandom(16)
-p = hashlib.pbkdf2_hmac("sha256", os.environ["DB_PASSWORD"].encode(), salt, 4096)
-client = hmac.new(p, b"Client Key", "sha256").digest()
-stored = hashlib.sha256(client).digest()
-server = hmac.new(p, b"Server Key", "sha256").digest()
-print("SCRAM-SHA-256$4096:" + enc(salt) + "$" + enc(stored) + ":" + enc(server))
-PY
-)
-    # Database and role names are fixed constants; verifier is base64/SCRAM.
-    runuser -u postgres -- psql -Xq -d postgres -v ON_ERROR_STOP=1 <<SQL
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD %L',
-              '$DB_USER', '$verifier')
- WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='$DB_USER') \gexec
-SELECT format('CREATE DATABASE %I OWNER %I ENCODING ''UTF8''', '$DB_NAME', '$DB_USER')
- WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='$DB_NAME') \gexec
-SQL
-    # Never adopt a privileged service role or reset a pre-existing role password.
-    runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 \
-        -c "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AND rolcanlogin FROM pg_roles WHERE rolname='$DB_USER'" |
-        grep -Fxq t || die "数据库角色权限不符合最小权限要求"
-    # Never adopt a DB with a different owner.
-    runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 \
-        -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='$DB_NAME'" |
-        grep -Fxq "$DB_USER" || die "数据库所有者与预期不一致"
-    if ! db_login_check; then
-        info "为平台专用数据库和角色增加仅环回 SCRAM 认证规则"
-        configure_scoped_hba
-    fi
-}
-
-db_login_check() {
-    PGPASSWORD=$DB_PASSWORD psql -XAtq -h 127.0.0.1 -p 5432 \
-        -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null
-}
-
-configure_scoped_hba() {
-    local hba saved tmp errors
-    hba=$(runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SHOW hba_file')
-    hba=$(realpath "$hba")
-    [[ -f $hba ]] || die "无法定位 pg_hba.conf"
-    if grep -Fq '# xiagaoxiagmu-managed' "$hba"; then
-        die "专用 SCRAM 认证规则已存在；请核对数据库密码和监听"
-    fi
-    saved=$(mktemp "$CONFIG_DIR/pg_hba.before.XXXXXX")
-    cp -- "$hba" "$saved"
-    chmod 0600 "$saved"
-    tmp=$(mktemp "$(dirname "$hba")/.xiagaoxiagmu-hba.XXXXXX")
-    {
-        printf '# xiagaoxiagmu-managed\nhost %s %s 127.0.0.1/32 scram-sha-256\n' "$DB_NAME" "$DB_USER"
-        cat -- "$hba"
-    } >"$tmp"
-    chown --reference="$hba" "$tmp"
-    chmod --reference="$hba" "$tmp"
-    mv -Tf "$tmp" "$hba"
-    if command -v restorecon >/dev/null; then restorecon "$hba"; fi
-    errors=$(runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 \
-        -c "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL") || errors=unknown
-    if [[ $errors == 0 ]] &&
-       runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()' | grep -Fxq t; then
-        sleep 1
-        if db_login_check; then return; fi
-    fi
-    # Restore the original rules if the dedicated authentication still fails.
-    cat -- "$saved" >"$hba"
-    runuser -u postgres -- psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()' >/dev/null
-    die "数据库鉴权失败，已恢复原 pg_hba.conf；请核对现有角色密码与监听"
-}
-
-write_config() {
-    local target=$STATE/configs/config.yaml
-    [[ -e $target ]] && return
-    local example=$SOURCE_DIR/backend/configs/config.example.yaml
-    [[ -f $example ]] || die "缺少 config.example.yaml"
-    # The actual app config file is outside /etc (root-only directory).
-    # Keep secrets in the EnvironmentFile; set the existing YAML keys only.
-    python3 - "$example" "$target" "$BACKEND_PORT" <<'PY'
-import sys, yaml
-src, dst, port = sys.argv[1:]
-with open(src, encoding="utf-8") as f:
-    cfg = yaml.safe_load(f)
-if not isinstance(cfg, dict):
-    raise SystemExit("Invalid config.example.yaml")
-app = cfg.setdefault("app", {})
-app["environment"] = "production"
-migration = cfg.setdefault("migration", {})
-migration["directory"] = "/opt/xiagaoxiagmu/current/migrations"
-server = cfg.setdefault("server", {})
-server["host"] = "127.0.0.1"
-server["port"] = int(port)
-if "address" in server:
-    server["address"] = "127.0.0.1:" + port
-db = cfg.setdefault("database", {})
-aliases = {"host":"127.0.0.1", "port":5432, "user":"xiagaoxiagmu",
-           "username":"xiagaoxiagmu", "name":"xiagaoxiagmu",
-           "dbname":"xiagaoxiagmu", "db_name":"xiagaoxiagmu",
-           "database":"xiagaoxiagmu", "sslmode":"disable", "ssl_mode":"disable",
-           "auto_migrate":False, "migrations_dir":"/opt/xiagaoxiagmu/current/migrations"}
-for key, value in aliases.items():
-    if key in db or key == "auto_migrate":
-        db[key] = value
-for key in ("password", "dsn", "url", "database_url"):
-    if key in db:
-        db[key] = ""
-with open(dst, "x", encoding="utf-8") as f:
-    yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
-PY
-    chown root:"$(id -gn "$APP_USER")" "$target"
-    chmod 0640 "$target"
-}
-
 build_release() {
-    STAGING=$(mktemp -d /var/tmp/xiagaoxiagmu-build.XXXXXX)
-    chmod 0700 "$STAGING"
-    install -d -m 0700 "$STAGING/src" "$STAGING/out"
-    # Copy only the build inputs. Do not use app secrets or the app user for builds.
-    tar -C "$SOURCE_DIR" --exclude=node_modules --exclude=.git --exclude=dist \
-        --exclude='.env' --exclude='.env.*' --exclude='config.yaml' \
-        -cf - backend frontend | tar -C "$STAGING/src" -xf -
-    chown -R "$BUILD_USER:$(id -gn "$BUILD_USER")" "$STAGING"
-    local build_path=$PATH
-    runuser -u "$BUILD_USER" -- env -i HOME="$ROOT/build-home" PATH="$build_path" \
-        GOTOOLCHAIN=local CI=1 bash -euo pipefail -c '
-        cd "$1/src/backend"
-        go build -trimpath -mod=readonly -o "$1/out/server" ./cmd/server
-        go build -trimpath -mod=readonly -o "$1/out/initadmin" ./cmd/initadmin
-        go build -trimpath -mod=readonly -o "$1/out/rewrap" ./cmd/rewrap
-        cd "$1/src/frontend"
-        if [[ -f package-lock.json ]]; then npm ci --no-audit --no-fund
+    local name
+    name=$(date -u +%Y%m%dT%H%M%SZ)-$(python3 -c 'import secrets;print(secrets.token_hex(5))')
+    RELEASE=$RELS/$name
+    STAGE=$(mktemp -d "$APP/.build.XXXXXXXX")
+    chown skyops-build:skyops-build "$STAGE"
+    # Only the two build trees, never production keys or runtime data.
+    tar -C "$SRC" --exclude=.git --exclude=node_modules --exclude=dist --exclude='.env*' --exclude=config.yaml -cf - backend frontend |
+        runuser -u skyops-build -- tar -C "$STAGE" --no-same-owner -xf -
+    runuser -u skyops-build -- env -i HOME="$STAGE" PATH="$PATH" GOTOOLCHAIN=local CI=true bash -eu -c '
+        cd "$HOME"
+        mkdir out
+        cd backend
+        for exe in server initadmin rewrap; do
+            go build -mod=readonly -trimpath -o "$HOME/out/$exe" "./cmd/$exe"
+        done
+        cd ../frontend
+        if [[ -f package-lock.json || -f npm-shrinkwrap.json ]]; then npm ci --no-audit --no-fund
         else npm install --no-audit --no-fund; fi
         npm run build
-        test -f dist/index.html
-    ' bash "$STAGING"
-    RELEASE="$ROOT/releases/$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
-    install -d -m 0755 "$RELEASE" "$RELEASE/frontend" "$RELEASE/migrations"
-    install -m 0755 "$STAGING/out/server" "$STAGING/out/initadmin" "$STAGING/out/rewrap" "$RELEASE/"
-    cp -a "$STAGING/src/frontend/dist/." "$RELEASE/frontend/"
-    # Do not accept symlinks in published static files or migration inputs.
-    if find "$RELEASE/frontend" "$STAGING/src/backend/migrations" -type l -print -quit | grep -q .; then
-        die "静态产物或迁移目录中存在符号链接"
-    fi
-    find "$STAGING/src/backend/migrations" -maxdepth 1 -type f -name '*.sql' \
-        -exec install -m 0644 -t "$RELEASE/migrations" {} +
-    chown -R root:root "$RELEASE"
-    find "$RELEASE/frontend" -type d -exec chmod 0755 {} +
-    find "$RELEASE/frontend" -type f -exec chmod 0644 {} +
-    if command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]]; then
-        semanage fcontext -a -t httpd_sys_content_t "$ROOT/releases/[^/]+/frontend(/.*)?" 2>/dev/null ||
-            semanage fcontext -m -t httpd_sys_content_t "$ROOT/releases/[^/]+/frontend(/.*)?"
-        restorecon -R "$RELEASE/frontend"
-        setsebool -P httpd_can_network_connect 1
-    fi
+        test -s dist/index.html
+    '
+    [[ -d $STAGE/out && -d $STAGE/frontend/dist && -d $STAGE/backend/migrations ]] || die '缺少构建输出'
+    [[ ! -L $STAGE/out && ! -L $STAGE/frontend && ! -L $STAGE/backend ]] || die '构建目录存在链接'
+    [[ -z $(find "$STAGE/out" "$STAGE/frontend/dist" "$STAGE/backend/migrations" ! -type f ! -type d -print -quit) ]] || die '发布文件包含链接或特殊文件'
+    install -d -m 0711 "$RELEASE"
+    install -o root -g skyops -m 0750 "$STAGE/out/"{server,initadmin,rewrap} "$RELEASE/"
+    cp -R "$STAGE/frontend/dist" "$RELEASE/frontend"
+    cp -R "$STAGE/backend/migrations" "$RELEASE/migrations"
+    chown -R root:root "$RELEASE/frontend"
+    chmod -R u=rwX,go=rX "$RELEASE/frontend"
+    chown -R root:skyops "$RELEASE/migrations"
+    chmod -R u=rwX,g=rX,o= "$RELEASE/migrations"
+    compgen -G "$RELEASE/migrations/000012_*.sql" >/dev/null || die '缺失 000012 迁移'
+    rm -rf -- "$STAGE"
+    STAGE=
 }
-
-activate_release() {
-    local target=$1
-    [[ $target == "$ROOT/releases/"* && -x $target/server ]] || die "无效发布目录"
-    local link="$ROOT/.current.$$"
-    ln -s "$target" "$link"
-    mv -Tf "$link" "$ROOT/current"
+activate() {
+    local tmp=$APP/.current-$$
+    [[ -d $1 && -x $1/server && -s $1/frontend/index.html && $(dirname "$(readlink -f "$1")") == "$RELS" ]] || return 1
+    ln -s -- "$1" "$tmp" && mv -Tf -- "$tmp" "$CURRENT"
 }
-
-ensure_web_link() {
-    if [[ -e $WEB || -L $WEB ]]; then
-        [[ -L $WEB && $(readlink "$WEB") == "$ROOT/current/frontend" ]] ||
-            die "$WEB 已存在且不是本脚本管理的链接"
-    else
-        ln -s "$ROOT/current/frontend" "$WEB"
-    fi
-}
-
-run_admin() {
-    local bin=$1
-    shift
-    # Do not put DATABASE_URL or password into command arguments.
-    runuser -u "$APP_USER" -- "$bin" "$@"
-}
-
-health_check() {
-    local url=$1 tries=${2:-45} body i
-    for ((i=0; i<tries; i++)); do
-        if body=$(curl --noproxy '*' -fsS --connect-timeout 2 --max-time 4 "$url" 2>/dev/null) &&
-            printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d.get("data") or {}; sys.exit(0 if d.get("code")==0 and v.get("status")=="healthy" else 1)' 2>/dev/null; then
-            return 0
+health() {
+    local i body rows pid
+    for ((i=0;i<${1:-35};i++)); do
+        if systemctl is-active --quiet "$UNIT" &&
+           body=$(curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8080/api/v1/health 2>/dev/null) &&
+           python3 -c 'import json,sys;d=json.load(sys.stdin);v=d.get("data") or {};sys.exit(0 if d.get("code")==0 and v.get("status")=="healthy" else 1)' <<<"$body" 2>/dev/null; then
+            pid=$(systemctl show "$UNIT" -p MainPID --value) || return 1
+            [[ $pid =~ ^[1-9][0-9]*$ && $(readlink -f "/proc/$pid/exe") == "$(readlink -f "$CURRENT/server")" ]] || return 1
+            rows=$(ss -H -ltnp 'sport = :8080') || return 1
+            [[ -n $rows ]] && awk -v pid="$pid" 'NF && ($4!="127.0.0.1:8080" || !index($0,"pid=" pid ",")){exit 1} END{if(!NR)exit 1}' <<<"$rows" && return 0
         fi
-        sleep 2
+        sleep 1
     done
     return 1
 }
-
-check_loopback_listener() {
-    local rows endpoint
-    rows=$(ss -H -ltn "sport = :$BACKEND_PORT")
-    [[ -n $rows ]] || return 1
-    while IFS= read -r endpoint; do
-        [[ $endpoint == "127.0.0.1:$BACKEND_PORT" || $endpoint == "[::1]:$BACKEND_PORT" ]] || return 1
-    done < <(printf '%s\n' "$rows" | awk '{print $4}')
-}
-
-maintenance_on() {
-    install -m 0644 /dev/null "$MAINTENANCE"
-    if command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]]; then
-        restorecon "$MAINTENANCE"
-    fi
-}
-maintenance_off() { rm -f -- "$MAINTENANCE"; }
-
-install_nginx() {
-    local host=$1 cert=$2 key=$3
-    local file=/etc/nginx/conf.d/xiagaoxiagmu.conf tmp
-    [[ $host =~ ^[A-Za-z0-9.-]+$ ]] || die "非法 Nginx 主机名"
-    if [[ -n $cert || -n $key ]]; then
-        [[ -n $cert && -n $key && -f $cert && -f $key ]] || die "必须同时提供 TLS 证书和私钥"
-        [[ $cert =~ ^/[A-Za-z0-9_./-]+$ && $key =~ ^/[A-Za-z0-9_./-]+$ ]] || die "非法 TLS 路径"
-    fi
-    tmp=$(mktemp /etc/nginx/conf.d/.xiagaoxiagmu.XXXXXX)
-    cat >"$tmp" <<NGINX
-map \$http_upgrade \$xiagaoxiagmu_connection_upgrade {
-    default upgrade;
-    '' close;
-}
-server {
-    listen 127.0.0.1:$PREVIEW_PORT;
-    server_name localhost;
-    root $WEB;
-    index index.html;
-    include /etc/nginx/xiagaoxiagmu-locations.inc;
-}
-NGINX
-    if [[ -n $cert ]]; then
-        cat >>"$tmp" <<NGINX
-server {
-    listen 443 ssl;
-    server_name $host;
-    ssl_certificate $cert;
-    ssl_certificate_key $key;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    root $WEB;
-    index index.html;
-    include /etc/nginx/xiagaoxiagmu-locations.inc;
-}
-NGINX
-    fi
-    local inc=/etc/nginx/xiagaoxiagmu-locations.inc
-    if command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]]; then
-        if ! semanage port -a -t http_port_t -p tcp "$PREVIEW_PORT" 2>/dev/null; then
-            info "SELinux 预览端口已存在；若 Nginx 无法监听，请核对其端口类型"
+native_packages() {
+    if command -v apt-get >/dev/null; then
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-client nginx python3-yaml curl iproute2 ca-certificates tar git util-linux
+        command -v go >/dev/null || apt-get install -y golang-go
+        if ! command -v node >/dev/null || ! command -v npm >/dev/null; then apt-get install -y nodejs npm; fi
+    else
+        local pm
+        pm=$(command -v dnf || command -v yum) || die '不支持的包管理器'
+        "$pm" install -y postgresql-server postgresql nginx python3-pyyaml curl iproute ca-certificates tar git util-linux
+        command -v go >/dev/null || "$pm" install -y golang
+        if ! command -v node >/dev/null || ! command -v npm >/dev/null; then "$pm" install -y nodejs npm; fi
+        if [[ ! -f /var/lib/pgsql/data/PG_VERSION && ! -d /var/lib/pgsql/data/base ]] && ! systemctl is-active --quiet postgresql; then
+            postgresql-setup --initdb
         fi
     fi
-    [[ ! -e $file && ! -e $inc ]] || die "已有本站点配置；请先人工核对，脚本不覆盖"
-    cat >"$inc" <<NGINX
-client_max_body_size 110m;
-location = /healthz {
-    allow 127.0.0.1;
-    deny all;
-    proxy_pass http://127.0.0.1:$BACKEND_PORT/api/v1/health;
+    systemctl enable --now "${PG_SERVICE:-postgresql}"
 }
-location /api/ {
-    if (-f $MAINTENANCE) { return 503; }
-    proxy_pass http://127.0.0.1:$BACKEND_PORT;
-    proxy_http_version 1.1;
-    proxy_set_header Host \$host;
-    proxy_set_header X-Real-IP \$remote_addr;
-    proxy_set_header X-Forwarded-For \$remote_addr;
-    proxy_set_header X-Forwarded-Proto \$scheme;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'" always;
-    proxy_request_buffering off;
-    proxy_buffering off;
-    proxy_read_timeout 900s;
-    proxy_send_timeout 900s;
-}
-location ~ ^/ws/(terminal|rdp)$ {
-    if (-f $MAINTENANCE) { return 503; }
-    access_log off;
-    proxy_pass http://127.0.0.1:$BACKEND_PORT;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade \$http_upgrade;
-    proxy_set_header Connection \$xiagaoxiagmu_connection_upgrade;
-    proxy_set_header Host \$host;
-    proxy_set_header X-Real-IP \$remote_addr;
-    proxy_set_header X-Forwarded-For \$remote_addr;
-    proxy_set_header X-Forwarded-Proto \$scheme;
-    proxy_buffering off;
-    proxy_read_timeout 3600s;
-    proxy_send_timeout 3600s;
-}
-location / {
-    if (-f $MAINTENANCE) { return 503; }
-    try_files \$uri \$uri/ /index.html;
-}
-NGINX
-    chmod 0644 "$tmp" "$inc"
-    mv -T "$tmp" "$file"
-    if ! nginx -t; then
-        rm -f -- "$file" "$inc"
-        die "Nginx 配置检查失败，未重载现有站点"
+native_site() {
+    local site=/etc/nginx/conf.d/skyops.conf
+    [[ $DOMAIN =~ ^[A-Za-z0-9][A-Za-z0-9.-]+[A-Za-z0-9]$ && $DOMAIN != *..* ]] || die '请提供有效站点域名'
+    [[ -s /etc/skyops/tls/fullchain.pem && -s /etc/skyops/tls/privkey.pem ]] || die '请先放置 TLS 证书'
+    [[ ! -e $site && ! -L $site ]] || die '已存在原生站点配置，请核实后手动部署'
+    sed "s/skyops\.example\.com/$DOMAIN/g" "$COMMON/nginx-skyops.conf" > "$site"
+    if ! nginx -t || ! systemctl enable --now nginx || ! systemctl reload nginx; then
+        rm -f -- "$site"
+        nginx -t && systemctl reload nginx || true
+        die 'Nginx 检查或重载失败'
     fi
-    systemctl enable nginx
-    if systemctl is-active --quiet nginx; then
-        systemctl reload nginx
+}
+finish() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    set +e
+    if [[ -n $STAGE && $STAGE == "$APP"/.build.* ]]; then rm -rf -- "$STAGE"; fi
+    rm -f -- "$APP/.current-$$"
+    if ((rc!=0 && ROLLBACK)); then
+        printf '发布失败，恢复上一发布和服务单元。数据库保持现状。\n' >&2
+        systemctl stop "$UNIT"
+        if [[ -f $SNAP/unit ]]; then
+            install -m 0644 "$SNAP/unit" "$UNITFILE"
+        else
+            systemctl disable "$UNIT"
+            rm -f -- "$UNITFILE"
+        fi
+        systemctl daemon-reload
+        if [[ -n $OLD ]]; then
+            if activate "$OLD" && systemctl start "$UNIT" && health 25; then
+                printf '旧版本已恢复且健康检查通过。\n' >&2
+            else
+                printf '旧版本未恢复健康，请检查日志及数据库兼容性。备份 %s\n' "$SNAP" >&2
+            fi
+        elif [[ -L $CURRENT && $(readlink "$CURRENT") == "$RELEASE" ]]; then
+            unlink "$CURRENT"
+        fi
+    fi
+    exit "$rc"
+}
+deploy() {
+    local mode=$1 action=$2
+    shift 2
+    local prepare=0 prepared=0
+    DOMAIN=
+    while (($#)); do
+        case "$1" in
+            --prepare) prepare=1; shift ;;
+            --activate-prepared) prepared=1; shift ;;
+            --domain) DOMAIN=${2:?缺少域名}; shift 2 ;;
+            --help|-h) echo 'BT: [--prepare | --activate-prepared]  Native install: --domain FQDN'; return ;;
+            *) die "未知参数 $1" ;;
+        esac
+    done
+    [[ $EUID == 0 ]] || die '需要 root'
+    ((prepare+prepared<2)) || die '参数冲突'
+    [[ $mode == bt || $((prepare+prepared)) == 0 ]] || die '仅宝塔支持分阶段操作'
+    exec 9>/run/skyops-deploy.lock
+    flock -n 9 || die '另一发布正在进行'
+    if [[ $mode == native && $action == install ]]; then
+        [[ -s /etc/skyops/tls/fullchain.pem && -s /etc/skyops/tls/privkey.pem ]] || die '缺少原生站点 TLS 证书'
+        [[ ! -e /etc/nginx/conf.d/skyops.conf && ! -L /etc/nginx/conf.d/skyops.conf ]] || die '原生站点已存在'
+        [[ -n $DOMAIN ]] || die '需要 --domain 域名'
+        [[ ! -d /www/server/panel ]] || die '检测到宝塔，请使用 deploy/bt 安装'
+        native_packages
+    fi
+    if [[ $mode == native && -d /www/server/panel ]]; then die '请使用宝塔升级脚本'; fi
+    prerequisites
+    layout
+    OLD= STAGE= SNAP= RELEASE= ROLLBACK=0
+    trap finish EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    if [[ $action == upgrade ]]; then
+        [[ -L $CURRENT && -f $UNITFILE ]] || die '缺少旧版本或服务单元'
+        OLD=$(readlink -f "$CURRENT")
+        [[ $(dirname "$OLD") == "$RELS" && -x $OLD/server && -f $DATA/configs/config.yaml ]] || die '旧版本不完整'
+        runtime check
+        health 3 || die '旧服务不健康，未开始升级'
     else
-        systemctl start nginx
+        [[ ! -e $CURRENT && ! -L $CURRENT ]] || die '已安装，请使用升级脚本'
+        [[ -z $(ss -H -ltn 'sport = :8080') ]] || die '8080 已被占用'
+        if [[ $mode == native && ! -e $ENVFILE ]]; then
+            [[ ! -f /etc/xiagaoxiagmu/backend.env ]] || die '已有旧服务，请先执行 import-old'
+            local used
+            used=$(cd / && runuser -u postgres -- psql -XAt -d postgres -c "SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='skyops') OR EXISTS(SELECT FROM pg_database WHERE datname='skyops')")
+            [[ $used == f ]] || die '已有同名数据库或角色，拒绝接管'
+            runtime init native
+            runtime provision | (cd / && runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 -d postgres)
+        else
+            runtime init "$mode"
+        fi
     fi
+    if ((prepared)); then
+        [[ -L $APP/prepared ]] || die '找不到待发布版本'
+        RELEASE=$(readlink -f "$APP/prepared")
+        [[ $(dirname "$RELEASE") == "$RELS" && -x $RELEASE/server && $RELEASE != "$OLD" ]] || die '待发布目标无效'
+    else
+        build_release
+        if ((prepare)); then
+            ln -sfnT "$RELEASE" "$APP/prepared"
+            echo "已构建 $RELEASE，尚未切换或重启服务"
+            return 0
+        fi
+    fi
+    SNAP=$BACK/$(date -u +%Y%m%dT%H%M%SZ)-$$
+    install -d -m 0700 "$SNAP"
+    if [[ -f $UNITFILE ]]; then install -m 0600 "$UNITFILE" "$SNAP/unit"; fi
+    printf '%s\n' "$OLD" > "$SNAP/previous-release"
+    if [[ -n $OLD ]]; then
+        install -m 0600 "$OLD/server" "$SNAP/server"
+        install -m 0600 "$DATA/configs/config.yaml" "$SNAP/config.yaml"
+    fi
+    ROLLBACK=1
+    if [[ -n $OLD ]]; then systemctl stop "$UNIT"; fi
+    if [[ $mode == native ]]; then
+        if [[ -n $OLD ]]; then
+            runtime dump > "$SNAP/database.dump.partial"
+            pg_restore --list "$SNAP/database.dump.partial" > "$SNAP/contents"
+            mv "$SNAP/database.dump.partial" "$SNAP/database.dump"
+            sha256sum "$SNAP/database.dump" > "$SNAP/database.dump.sha256"
+        fi
+        runtime admin "$RELEASE" --migrate-dir "$RELEASE/migrations" --migrate-only
+        if [[ $action == install ]]; then
+            local password
+            IFS= read -r -s -p '首次管理员密码 ' password </dev/tty
+            echo
+            printf '%s\n' "$password" | runtime admin "$RELEASE" --username admin --password-stdin
+            unset password
+        fi
+    fi
+    install -o root -g root -m 0644 "$COMMON/../$mode/$UNIT" "$UNITFILE"
+    systemctl daemon-reload
+    activate "$RELEASE"
+    systemctl enable --now "$UNIT"
+    health || die '健康检查失败，请检查 journalctl -u skyops-backend'
+    if [[ $mode == native && $action == install ]]; then native_site; fi
+    ROLLBACK=0
+    if ((prepared)); then unlink "$APP/prepared"; fi
+    printf 'SkyOps 健康检查通过。发布 %s，备份 %s\n' "$RELEASE" "$SNAP"
 }

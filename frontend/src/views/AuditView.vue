@@ -4,7 +4,7 @@
       <div>
         <h1 class="page-title">操作审计</h1>
         <p class="page-description">
-          查看用户在综合管理平台执行的操作及结果
+          查看用户在 SkyOps 执行的操作及结果
         </p>
       </div>
 

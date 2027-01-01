@@ -315,7 +315,7 @@ function initializeTerminal(): void {
   })
 
   fit.fit()
-  instance.write('欢迎使用综合管理平台 SSH 终端\r\n')
+  instance.write('欢迎使用 SkyOps SSH 终端\r\n')
   instance.write('请选择服务器并建立连接。\r\n')
 }
 

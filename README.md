@@ -1,12 +1,12 @@
-# 综合管理平台
+# SkyOps
 
-统一管理 Linux 服务器、第三方面板及 CDN 系统的综合管理平台。
+统一管理 Linux 服务器、第三方面板及 CDN 系统的 SkyOps。
 
 ## 技术栈
 
 ### Backend
 
-- Go 1.23+
+- Go 1.26+
 - Gin
 - PostgreSQL
 - GORM
@@ -34,7 +34,7 @@
 ## Project Structure
 
 ```text
-xiagaoxiagmu/
+skyops/
 ├── backend/
 ├── frontend/
 ├── deploy/
@@ -45,7 +45,7 @@ xiagaoxiagmu/
 
 ## **Requirements**
 
-- Go 1.23+
+- Go 1.26+
 - Node.js 20+
 - npm
 - PostgreSQL 14+
@@ -77,10 +77,10 @@ cp ../.env.example .env
 创建 PostgreSQL 数据库：
 
 ```sql
-CREATE USER management WITH PASSWORD 'CHANGE_THIS_PASSWORD';
+CREATE USER skyops WITH PASSWORD 'CHANGE_THIS_PASSWORD';
 
-CREATE DATABASE management
-    OWNER management;
+CREATE DATABASE skyops
+    OWNER skyops;
 ```
 
 启动：
@@ -152,7 +152,7 @@ make frontend-build
 后端二进制：
 
 ```plaintext
-bin/xiagaoxiagmu
+bin/skyops
 ```
 
 前端静态文件：
@@ -202,7 +202,7 @@ backend/configs/config.yaml
 可以通过环境变量指定：
 
 ```bash
-CONFIG_FILE=/etc/xiagaoxiagmu/config.yaml
+CONFIG_FILE=/www/wwwroot/skyops/data/configs/config.yaml
 ```
 
 环境变量优先级高于 YAML 配置。
@@ -218,6 +218,8 @@ CONFIG_FILE=/etc/xiagaoxiagmu/config.yaml
 5. Nginx 反向代理 /api 和 /ws。
 
 禁止依赖 Docker 或 Docker Compose。
+
+宝塔部署见 `deploy/bt/README.md`，原生部署见 `deploy/native/SKYOPS.md`。网站根目录只能指向 `/www/wwwroot/skyops/current/frontend`。
 
 ## **API**
 

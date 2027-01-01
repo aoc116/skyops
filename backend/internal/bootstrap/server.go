@@ -83,9 +83,15 @@ func NewServer(
 		return nil, err
 	}
 
+	jwtIssuer := strings.TrimSpace(os.Getenv("JWT_ISSUER"))
+	if jwtIssuer == "" {
+		// Keep the historical issuer so existing sessions remain valid after rebrand.
+		jwtIssuer = "xiagaoxiagmu"
+	}
+
 	jwtManager, err := security.NewJWTManager(
 		jwtSecret,
-		cfg.App.Name,
+		jwtIssuer,
 		15*time.Minute,
 		7*24*time.Hour,
 	)

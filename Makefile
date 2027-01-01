@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-APP_NAME := xiagaoxiagmu
+APP_NAME := skyops
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
 

@@ -336,7 +336,7 @@ func (s *Service) EnrollMFA(ctx context.Context, userID int64) (string, string, 
 	}).Error; err != nil {
 		return "", "", err
 	}
-	return secret, security.TOTPURI("xiagaoxiagmu", user.Username, secret), nil
+	return secret, security.TOTPURI("SkyOps", user.Username, secret), nil
 }
 
 func (s *Service) ConfirmMFA(ctx context.Context, userID int64, code string) error {

@@ -1,0 +1,38 @@
+[Unit]
+Description=SkyOps Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=skyops
+Group=skyops
+WorkingDirectory=/www/wwwroot/skyops/data
+EnvironmentFile=/etc/skyops/backend.env
+ExecStart=/www/wwwroot/skyops/current/server
+Restart=always
+RestartSec=3s
+TimeoutStartSec=90s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/www/wwwroot/skyops/data
+InaccessiblePaths=/www/wwwroot/skyops/backups /www/wwwroot/skyops/src
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
