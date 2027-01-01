@@ -130,13 +130,15 @@ func randomBytes(t *testing.T, n int) []byte {
 	return b
 }
 
-func TestProductionSmoke(t *testing.T) {
+// newSmokeSession creates an isolated schema and authenticates against the real HTTP server.
+func newSmokeSession(t *testing.T) (*Server, smokeAPI, string) {
+	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL is not configured")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	parsed, err := url.Parse(dsn)
 	if err != nil || parsed.Host == "" ||
@@ -267,6 +269,12 @@ func TestProductionSmoke(t *testing.T) {
 	api.token = session.AccessToken
 	api.request(http.MethodGet, "/api/v1/auth/me", nil)
 
+	return server, api, password
+}
+
+func TestProductionSmoke(t *testing.T) {
+	server, api, password := newSmokeSession(t)
+	db := server.db
 	groupID := objectID(t, api.request(http.MethodPost, "/api/v1/asset-groups", map[string]any{
 		"name": "SmokeGroup", "description": "temporary integration group",
 		"color": "#409eff", "sort_order": 1,
