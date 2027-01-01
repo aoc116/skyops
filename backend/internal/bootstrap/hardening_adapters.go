@@ -30,6 +30,9 @@ func (a hardeningAssetAdapter) CanAccess(ctx context.Context, userID int64, asse
 
 func (a hardeningAssetAdapter) GetHardeningAsset(ctx context.Context, assetID int64) (*hardeningmodule.HardeningAsset, error) {
 	asset, err := a.assets.Get(ctx, assetID)
+	if errors.Is(err, assetmodule.ErrAssetNotFound) {
+		return nil, hardeningmodule.ErrHardeningAssetInvalid
+	}
 	if err != nil {
 		return nil, err
 	}

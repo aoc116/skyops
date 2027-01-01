@@ -20,12 +20,12 @@ import (
 )
 
 var (
-	ErrHardeningAccessDenied      = errors.New("hardening asset access denied")
-	ErrHardeningAssetInvalid      = errors.New("invalid hardening asset")
-	ErrHardeningRunnerUnavailable = errors.New("hardening remote executor unavailable")
-	ErrHardeningVerification      = errors.New("new connection verification failed")
-	ErrHardeningCredential        = errors.New("credential update failed")
-	ErrHardeningSyncPending       = errors.New("device confirmed but database synchronization is pending")
+	ErrHardeningAccessDenied      = notice("无权访问该资产，请联系管理员检查资产权限")
+	ErrHardeningAssetInvalid      = notice("加固目标资产无效或不存在")
+	ErrHardeningRunnerUnavailable = notice("加固执行器或依赖服务未配置，请联系管理员检查加固服务配置")
+	ErrHardeningVerification      = notice("新端口验证失败，请检查端口监听、防火墙白名单和登录凭证")
+	ErrHardeningCredential        = notice("登录凭证读取或更新失败，请检查绑定的凭证及密钥配置")
+	ErrHardeningSyncPending       = notice("设备已确认，但数据库同步尚未完成，请检查数据库并核对资产端口和凭证，勿重复执行加固")
 )
 
 type HardeningAsset struct {
@@ -186,16 +186,16 @@ func NewService(
 
 func validatePolicy(request PolicyRequest) error {
 	if strings.TrimSpace(request.Name) == "" {
-		return errors.New("policy name is required")
+		return notice("策略名称不能为空")
 	}
 
 	if request.Scope != "global" && request.Scope != "group" {
-		return errors.New("invalid policy scope")
+		return notice("策略作用范围无效，请选择全局或分组")
 	}
 
 	if request.Scope == "group" &&
 		strings.TrimSpace(request.GroupName) == "" {
-		return errors.New("group policy requires group_name")
+		return notice("分组策略必须填写分组名")
 	}
 
 	if err := ValidateSSHPort(request.DefaultSSHPort); err != nil {
@@ -208,12 +208,12 @@ func validatePolicy(request PolicyRequest) error {
 
 	if request.PasswordLength < 16 ||
 		request.PasswordLength > 128 {
-		return ErrInvalidPassword
+		return explain(ErrInvalidPassword, "策略密码长度必须在 16–128 之间")
 	}
 
 	if request.WatchdogTimeoutSeconds < 60 ||
 		request.WatchdogTimeoutSeconds > 900 {
-		return errors.New("watchdog timeout must be between 60 and 900 seconds")
+		return notice(watchdogMessage)
 	}
 
 	for _, value := range request.AllowedCIDRs {
@@ -437,7 +437,7 @@ func (s *Service) Execute(
 		return nil, ErrHardeningAssetInvalid
 	}
 
-	if s.assets == nil || s.credentials == nil || s.executor == nil {
+	if s.assets == nil {
 		return nil, ErrHardeningRunnerUnavailable
 	}
 
@@ -451,21 +451,27 @@ func (s *Service) Execute(
 	}
 
 	asset, err := s.assets.GetHardeningAsset(ctx, assetID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrHardeningAssetInvalid
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	if asset == nil ||
-		asset.ID != assetID ||
-		asset.CredentialID <= 0 ||
-		asset.Host == "" {
-		return nil, ErrHardeningAssetInvalid
+	if err := checkTarget(asset, assetID, true); err != nil {
+		return nil, err
 	}
 
 	if request.OSType != asset.OSType {
-		return nil, errors.New("requested OS type does not match asset")
+		return nil, notice("所选系统类型与资产不匹配，请核对资产的操作系统")
 	}
 
+	if s.executor == nil || s.credentials == nil || s.repo == nil {
+		return nil, ErrHardeningRunnerUnavailable
+	}
+	if s.committer == nil {
+		return nil, errCommitter
+	}
 	policy, err := s.resolvePolicy(ctx, request.PolicyID, asset.GroupName)
 	if err != nil {
 		return nil, err
@@ -477,7 +483,7 @@ func (s *Service) Execute(
 	repairLogin := false
 	if request.RepairSSHLogin != nil && *request.RepairSSHLogin {
 		if !request.ConfirmRepairSSHLogin {
-			return nil, errors.New("repair_ssh_login requires confirm_repair_ssh_login")
+			return nil, notice("修复 SSH 登录配置前，请勾选确认修复登录配置")
 		}
 		repairLogin = true
 	}
@@ -497,18 +503,18 @@ func (s *Service) Execute(
 
 	if len(allowedCIDRs) == 0 {
 		if err := json.Unmarshal(policy.AllowedCIDRs, &allowedCIDRs); err != nil {
-			return nil, err
+			return nil, explain(err, "策略白名单格式错误，请编辑策略并重新保存 IP 或 CIDR 网段")
 		}
 	}
 
 	sourceIP, err := s.executor.GetPlatformSourceIP(ctx, asset)
 	if err != nil {
-		return nil, fmt.Errorf("determine platform SSH source IP: %w", err)
+		return nil, explain(err, "无法获取平台连接来源 IP，请检查 SSH 连接、登录凭证及服务器地址")
 	}
 
 	if request.PlatformSourceIP != "" &&
 		request.PlatformSourceIP != sourceIP {
-		return nil, errors.New("platform source IP does not match actual connection")
+		return nil, notice("填写的平台来源 IP 与实际连接不符，请核对出口地址和白名单")
 	}
 
 	password := request.Password
@@ -597,7 +603,7 @@ func (s *Service) Execute(
 			password,
 		)
 	default:
-		err = errors.New("unsupported hardening OS")
+		err = notice("暂不支持该系统，请选择 Linux 或 Windows 服务器")
 	}
 
 	if err != nil {
@@ -638,7 +644,7 @@ func (s *Service) executeLinux(
 	policy *models.HardeningPolicy,
 ) error {
 	if policy == nil {
-		return errors.New("hardening policy unavailable")
+		return notice("加固策略不可用，请检查策略是否存在并已启用")
 	}
 
 	originalCredential, err := s.credentials.DecryptForAsset(ctx, asset.CredentialID, asset.ID)
@@ -680,11 +686,11 @@ func (s *Service) executeLinux(
 
 	output, err := s.executor.Execute(ctx, asset.ID, job.OriginalPort, plan.Command, plan.Payload)
 	if err != nil {
-		return fmt.Errorf("Linux staging failed: %w", err)
+		return explain(err, "Linux 双端口部署失败，请检查 SSH 配置、执行权限和端口占用")
 	}
 
 	if !strings.Contains(output, "STAGING_READY") {
-		return errors.New("Linux staging did not return STAGING_READY")
+		return notice("Linux 未返回双端口部署成功标记，请核对 SSH 监听和看门狗状态")
 	}
 
 	job.AppendStep("linux.stage", "success", "双端口配置已部署，设备端看门狗已启动", 0)
@@ -709,7 +715,7 @@ func (s *Service) executeLinux(
 			nil,
 		)
 		if rollbackErr != nil {
-			return fmt.Errorf("new SSH port verification failed and rollback command failed: %w", rollbackErr)
+			return explain(errors.Join(ErrHardeningVerification, rollbackErr), "新 SSH 端口验证失败，回滚命令也未成功，请立即通过控制台检查端口、看门狗和登录密码")
 		}
 
 		job.Status = models.HardeningRolledBack
@@ -735,7 +741,11 @@ func (s *Service) executeLinux(
 
 		job.AppendStep("linux.verify", "failed", "新端口独立 SSH 验证失败，已请求设备端回滚", 0)
 		_ = s.repo.UpdateJob(ctx, job)
-		return fmt.Errorf("%w: %v", ErrHardeningVerification, verifyErr)
+		message := "新 SSH 端口验证失败，已执行回滚，请检查白名单和原端口连接"
+		if changePassword {
+			message = job.ErrorMessage
+		}
+		return explain(errors.Join(ErrHardeningVerification, verifyErr), message)
 	}
 
 	_, err = s.executor.Execute(
@@ -746,7 +756,7 @@ func (s *Service) executeLinux(
 		nil,
 	)
 	if err != nil {
-		return fmt.Errorf("Linux confirm failed: %w", err)
+		return explain(err, "Linux 加固确认失败，请核对 SSH 端口和看门狗状态")
 	}
 
 	job.PasswordChanged = changePassword
@@ -757,7 +767,7 @@ func (s *Service) executeLinux(
 		job.ErrorMessage = "设备已确认，数据库同步失败，可重试验证确认"
 		job.AppendStep("linux.sync", "failed", job.ErrorMessage, 0)
 		_ = s.repo.UpdateJob(ctx, job)
-		return fmt.Errorf("%w: %v", ErrHardeningSyncPending, err)
+		return explain(errors.Join(ErrHardeningSyncPending, err), ErrHardeningSyncPending.Error())
 	}
 
 	return nil
@@ -773,7 +783,7 @@ func (s *Service) executeWindows(
 	password string,
 ) error {
 	if request.DeliveryMode != "ssh" {
-		return errors.New("Windows manual mode must use windows-script endpoint")
+		return notice("手动加固 Windows 时，请选择生成一次性 PowerShell 脚本")
 	}
 
 	username := request.Username
@@ -810,11 +820,11 @@ func (s *Service) executeWindows(
 
 	output, err := s.executor.Execute(ctx, asset.ID, windowsSSHPort(asset), buildPowerShellCommand(plan.Script), plan.Payload)
 	if err != nil {
-		return err
+		return explain(err, "Windows 加固部署失败，请检查 OpenSSH 连接、账号权限和 PowerShell 执行结果")
 	}
 
 	if !strings.Contains(output, "STAGING_READY") {
-		return errors.New("Windows staging did not complete")
+		return notice("Windows 未返回部署成功标记，请检查 RDP 端口及回滚计划任务")
 	}
 
 	job.Status = models.HardeningVerifying
@@ -830,7 +840,7 @@ func (s *Service) commitConfirmed(
 	updatePassword bool,
 ) error {
 	if s.committer == nil {
-		return errors.New("hardening committer unavailable")
+		return errCommitter
 	}
 
 	var secret []byte
@@ -895,6 +905,12 @@ func (s *Service) GenerateWindowsScript(
 	assetID int64,
 	request WindowsScriptRequest,
 ) (*WindowsScriptResponse, error) {
+	if operatorID <= 0 || assetID <= 0 {
+		return nil, ErrHardeningAssetInvalid
+	}
+	if s.assets == nil {
+		return nil, ErrHardeningRunnerUnavailable
+	}
 	allowed, err := s.assets.CanAccess(ctx, operatorID, assetID)
 	if err != nil {
 		return nil, err
@@ -904,13 +920,22 @@ func (s *Service) GenerateWindowsScript(
 	}
 
 	asset, err := s.assets.GetHardeningAsset(ctx, assetID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrHardeningAssetInvalid
+	}
 	if err != nil {
 		return nil, err
 	}
+	if err := checkTarget(asset, assetID, false); err != nil {
+		return nil, err
+	}
 	if asset.OSType != models.HardeningOSWindows {
-		return nil, errors.New("asset is not a Windows server")
+		return nil, notice("该资产不是 Windows 服务器，请核对系统类型")
 	}
 
+	if s.repo == nil {
+		return nil, ErrHardeningRunnerUnavailable
+	}
 	policy, err := s.resolvePolicy(ctx, request.PolicyID, asset.GroupName)
 	if err != nil {
 		return nil, err
@@ -929,19 +954,19 @@ func (s *Service) GenerateWindowsScript(
 		originalPort = 3389
 	}
 	if targetPort == originalPort {
-		return nil, errors.New("target port must differ from original port")
+		return nil, notice("目标端口不能与原端口相同，请更换端口")
 	}
 
 	cidrs := request.AllowedCIDRs
 	if len(cidrs) == 0 {
 		if err := json.Unmarshal(policy.AllowedCIDRs, &cidrs); err != nil {
-			return nil, err
+			return nil, explain(err, "策略白名单格式错误，请编辑策略并重新保存 IP 或 CIDR 网段")
 		}
 	}
 
 	sourceIP := request.PlatformSourceIP
 	if sourceIP == "" {
-		return nil, errors.New("platform source IP is required")
+		return nil, notice("请填写平台连接目标服务器时使用的来源 IP")
 	}
 
 	normalizedCIDRs, err := ValidateWindowsCIDRs(cidrs, sourceIP)
@@ -1041,6 +1066,9 @@ func (s *Service) VerifyAndConfirm(
 		return nil, repository.ErrHardeningJobNotFound
 	}
 
+	if s.repo == nil || s.assets == nil {
+		return nil, ErrHardeningRunnerUnavailable
+	}
 	job, err := s.repo.GetJob(ctx, jobID)
 	if err != nil {
 		return nil, err
@@ -1054,16 +1082,24 @@ func (s *Service) VerifyAndConfirm(
 		return nil, ErrHardeningAccessDenied
 	}
 
-	if job.Status != models.HardeningVerifying {
-		return nil, repository.ErrHardeningStateConflict
+	if err := checkConfirmation(job, request.ConfirmToken); err != nil {
+		return nil, err
 	}
-
 	asset, err := s.assets.GetHardeningAsset(ctx, job.AssetID)
 	if err != nil {
 		return nil, err
 	}
 
+	if err := checkTarget(asset, job.AssetID, false); err != nil {
+		return nil, err
+	}
+	if s.committer == nil {
+		return nil, errCommitter
+	}
 	if job.OSType == models.HardeningOSWindows && job.Mode == "rdp_manual" {
+		if s.executor == nil {
+			return nil, ErrHardeningRunnerUnavailable
+		}
 		updatePassword := request.PasswordChanged || job.PasswordChanged
 		password := request.NewPassword
 		confirmErr := ConfirmBatch15Manual(
@@ -1072,7 +1108,10 @@ func (s *Service) VerifyAndConfirm(
 			job.ID,
 			request.ConfirmToken,
 			func(verifyCtx context.Context) error {
-				return s.executor.VerifyRDP(verifyCtx, asset.Host, job.TargetPort, 8*time.Second)
+				if err := s.executor.VerifyRDP(verifyCtx, asset.Host, job.TargetPort, 8*time.Second); err != nil {
+					return explain(errors.Join(ErrHardeningVerification, err), "新 RDP 端口验证失败，请核对监听端口及防火墙白名单后重试确认")
+				}
+				return nil
 			},
 			func(finalizeCtx context.Context, tx *gorm.DB) error {
 				current, loadErr := s.repo.GetJob(finalizeCtx, job.ID)
@@ -1090,7 +1129,7 @@ func (s *Service) VerifyAndConfirm(
 				if !allowed {
 					return ErrHardeningAccessDenied
 				}
-				return s.committer.CommitConfirmedHardeningTx(
+				commitErr := s.committer.CommitConfirmedHardeningTx(
 					finalizeCtx,
 					tx,
 					asset.ID,
@@ -1100,11 +1139,15 @@ func (s *Service) VerifyAndConfirm(
 					updatePassword && password != "",
 					job.ID,
 				)
+				if commitErr != nil {
+					return explain(errors.Join(ErrHardeningSyncPending, commitErr), ErrHardeningSyncPending.Error())
+				}
+				return nil
 			},
 		)
 		if confirmErr != nil {
 			if errors.Is(confirmErr, batch15.ErrReceiptInvalid) {
-				return nil, errors.New("invalid, expired or already used confirmation receipt")
+				return nil, explain(confirmErr, receiptMessage)
 			}
 			return nil, confirmErr
 		}
@@ -1123,6 +1166,9 @@ func (s *Service) VerifyAndConfirm(
 	deviceAlreadyConfirmed := !job.RollbackAvailable
 
 	if !deviceAlreadyConfirmed {
+		if s.executor == nil {
+			return nil, ErrHardeningRunnerUnavailable
+		}
 		if job.OSType == models.HardeningOSLinux {
 			if request.PasswordChanged {
 				if err := ValidatePassword(request.NewPassword, 16, true, true, true, true); err != nil {
@@ -1139,7 +1185,7 @@ func (s *Service) VerifyAndConfirm(
 		if err != nil {
 			job.AppendStep("verification.retry", "failed", "新端口验证失败，保留设备端回滚任务", 0)
 			_ = s.repo.UpdateJob(ctx, job)
-			return nil, fmt.Errorf("%w: %v", ErrHardeningVerification, err)
+			return nil, explain(errors.Join(ErrHardeningVerification, err), ErrHardeningVerification.Error())
 		}
 
 		if job.OSType == models.HardeningOSLinux {
@@ -1151,7 +1197,7 @@ func (s *Service) VerifyAndConfirm(
 				nil,
 			)
 			if err != nil {
-				return nil, fmt.Errorf("Linux confirmation failed: %w", err)
+				return nil, explain(err, "Linux 加固确认失败，请检查 SSH 连接及看门狗状态")
 			}
 		}
 
@@ -1170,10 +1216,10 @@ func (s *Service) VerifyAndConfirm(
 					[]byte(controlScript),
 				)
 				if err != nil {
-					return nil, fmt.Errorf("Windows device confirmation failed: %w", err)
+					return nil, explain(err, "Windows 加固确认失败，请核对 OpenSSH 连接和回滚计划任务")
 				}
 			default:
-				return nil, errors.New("unsupported Windows delivery mode")
+				return nil, notice("Windows 执行方式无效，请选择 OpenSSH 自动执行或手动脚本")
 			}
 		}
 
@@ -1187,7 +1233,7 @@ func (s *Service) VerifyAndConfirm(
 		job.ErrorMessage = "设备已确认，数据库同步失败，可重试验证确认"
 		job.AppendStep("verification.sync", "failed", job.ErrorMessage, 0)
 		_ = s.repo.UpdateJob(ctx, job)
-		return nil, fmt.Errorf("%w: %v", ErrHardeningSyncPending, err)
+		return nil, explain(errors.Join(ErrHardeningSyncPending, err), ErrHardeningSyncPending.Error())
 	}
 
 	current, err := s.repo.GetJob(ctx, job.ID)
@@ -1212,6 +1258,9 @@ func (s *Service) Rollback(
 		return nil, repository.ErrHardeningJobNotFound
 	}
 
+	if s.repo == nil || s.assets == nil {
+		return nil, ErrHardeningRunnerUnavailable
+	}
 	job, err := s.repo.GetJob(ctx, jobID)
 	if err != nil {
 		return nil, err
@@ -1231,6 +1280,9 @@ func (s *Service) Rollback(
 		return nil, repository.ErrHardeningStateConflict
 	}
 
+	if s.executor == nil && (job.OSType == models.HardeningOSLinux || job.Mode != "rdp_manual") {
+		return nil, ErrHardeningRunnerUnavailable
+	}
 	if job.OSType == models.HardeningOSLinux {
 		port := job.OriginalPort
 		_, err = s.executor.Execute(
@@ -1250,11 +1302,11 @@ func (s *Service) Rollback(
 			)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("Linux rollback failed: %w", err)
+			return nil, explain(err, "Linux 回滚失败，请通过控制台检查原 SSH 端口、配置与看门狗状态")
 		}
 	} else {
 		if job.Mode == "rdp_manual" {
-			return nil, errors.New("manual Windows rollback must be executed on the Windows device before updating the platform job")
+			return nil, notice("请先在 Windows 设备上执行手动回滚并核对原端口及防火墙规则")
 		}
 
 		controlScript, buildErr := BuildWindowsControlScript(job.ID, "Rollback")
@@ -1275,7 +1327,7 @@ func (s *Service) Rollback(
 			[]byte(controlScript),
 		)
 		if err != nil {
-			return nil, fmt.Errorf("Windows rollback failed: %w", err)
+			return nil, explain(err, "Windows 回滚失败，请在设备上检查 RDP 端口、防火墙规则和回滚计划任务")
 		}
 	}
 
@@ -1347,26 +1399,6 @@ func timePointer(value time.Time) *time.Time {
 	return &value
 }
 
-func sanitizeHardeningError(err error) string {
-	if err == nil {
-		return ""
-	}
-
-	value := err.Error()
-	if len(value) > 900 {
-		value = value[:900]
-	}
-
-	for _, forbidden := range []string{"password=", "NEW_PASSWORD=", "secret=", "token="} {
-		index := strings.Index(strings.ToLower(value), strings.ToLower(forbidden))
-		if index >= 0 {
-			value = value[:index] + "[REDACTED]"
-		}
-	}
-
-	return value
-}
-
 func (s *Service) writeAudit(
 	ctx context.Context,
 	userID int64,
@@ -1380,4 +1412,18 @@ func (s *Service) writeAudit(
 	}
 
 	_ = s.audit.RecordHardeningAudit(ctx, userID, assetID, action, result, details)
+}
+
+func checkConfirmation(job *models.HardeningJob, token string) error {
+	manual := job.OSType == models.HardeningOSWindows && job.Mode == "rdp_manual"
+	if job.Status != models.HardeningVerifying {
+		if manual && job.Status == models.HardeningConfirmed {
+			return explain(repository.ErrHardeningStateConflict, "该 Windows 任务已确认，回执已使用，无需重复提交")
+		}
+		return repository.ErrHardeningStateConflict
+	}
+	if manual && strings.TrimSpace(token) == "" {
+		return explain(batch15.ErrReceiptInvalid, "请粘贴在 Windows 设备上执行确认命令后返回的回执码")
+	}
+	return nil
 }
