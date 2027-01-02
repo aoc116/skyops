@@ -186,6 +186,11 @@ func AuditMiddleware(
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		reveal := c.FullPath() == "/api/v1/credentials/:id/reveal"
+		if reveal {
+			c.Header("Pragma", "no-cache")
+			c.Header("Cache-Control", "no-store")
+		}
 
 		c.Next()
 
@@ -201,6 +206,9 @@ func AuditMiddleware(
 		}
 
 		status := c.Writer.Status()
+		if c.GetBool("credential_reveal_audited") {
+			return
+		}
 
 		// Batch 15 writes its accepted mutations in the business transaction.
 		// Successful preview/latest-batch requests are reads, not mutations.
@@ -268,6 +276,12 @@ func AuditMiddleware(
 			record.ResourceType = "audit"
 		}
 
+		// Authorization can abort before the reveal handler runs.
+		if reveal {
+			record.Action = "credential.reveal"
+			record.ResourceID = c.Param("id")
+			record.UserAgent = ""
+		}
 		err := writer.CreateAuditLog(
 			c.Request.Context(),
 			record,

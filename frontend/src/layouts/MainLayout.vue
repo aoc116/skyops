@@ -175,6 +175,11 @@
                   修改密码
                 </el-dropdown-item>
 
+                <el-dropdown-item command="secondary">
+                  <el-icon><Lock /></el-icon>
+                  二级操作密码（{{ auth.user?.secondary_password_configured ? '已设置' : '未设置' }}）
+                </el-dropdown-item>
+
                 <el-dropdown-item command="logout" divided>
                   <el-icon><SwitchButton /></el-icon>
                   退出登录
@@ -194,6 +199,7 @@
       </section>
     </main>
 
+    <SecondaryPasswordDialog ref="secondary" />
     <el-dialog
       v-model="passwordDialog"
       title="修改登录密码"
@@ -258,6 +264,9 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 
 import { useAuthStore } from '../stores/auth'
 
+import SecondaryPasswordDialog from '../components/SecondaryPasswordDialog.vue'
+
+const secondary = ref<InstanceType<typeof SecondaryPasswordDialog>>()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
@@ -346,6 +355,10 @@ function refreshPage(): void {
 }
 
 function handleCommand(command: string): void {
+  if (command === 'secondary') {
+    secondary.value?.open()
+    return
+  }
   if (command === 'password') {
     passwordDialog.value = true
     return

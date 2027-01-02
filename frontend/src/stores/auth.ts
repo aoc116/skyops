@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { useRouter } from 'vue-router'
 import {
   authAPI,
+  type SecondaryPasswordRequest,
   type ChangePasswordRequest,
   type LoginRequest,
   type UserInfo
@@ -175,6 +176,12 @@ export const useAuthStore = defineStore('auth', () => {
     await authAPI.changePassword(request)
   }
 
+  async function updateSecondaryPassword(data: SecondaryPasswordRequest) {
+    const owner = user.value?.id
+    await authAPI.updateSecondaryPassword(data)
+    if (user.value && user.value.id === owner) user.value.secondary_password_configured = true
+  }
+
   function clearSession(): void {
     clearTokens()
     user.value = null
@@ -206,6 +213,7 @@ export const useAuthStore = defineStore('auth', () => {
     initialize,
     fetchMe,
     changePassword,
+    updateSecondaryPassword,
     hasPermission,
     hasAnyPermission,
     clearSession

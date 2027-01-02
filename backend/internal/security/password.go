@@ -31,6 +31,24 @@ func HashPassword(password string) (string, error) {
 		return "", errors.New("password is too long")
 	}
 
+	return hashArgonPassword(password)
+}
+
+func HashSecondaryPassword(password string) (string, error) {
+	if len(password) < 6 || len(password) > 128 {
+		return "", errors.New("二级操作密码长度须为 6 至 128 字节")
+	}
+	return hashArgonPassword(password)
+}
+
+func VerifySecondaryPassword(password, encoded string) (bool, error) {
+	if len(password) < 6 || len(password) > 128 || encoded == "" {
+		return false, nil
+	}
+	return VerifyPassword(password, encoded)
+}
+
+func hashArgonPassword(password string) (string, error) {
 	salt := make([]byte, argonSaltLength)
 
 	if _, err := rand.Read(salt); err != nil {

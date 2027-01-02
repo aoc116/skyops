@@ -403,7 +403,8 @@ func (s *Service) writeAudit(ctx context.Context, user *models.User, action, ip,
 
 func userToResponse(user *models.User) UserResponse {
 	return UserResponse{
-		ID: user.ID, Username: user.Username, Email: user.Email, DisplayName: user.DisplayName,
+		SecondaryPasswordConfigured: user.SecondaryPasswordHash != "",
+		ID:                          user.ID, Username: user.Username, Email: user.Email, DisplayName: user.DisplayName,
 		Status: user.Status, IsSuperuser: user.IsSuperuser, Roles: activeRoles(user),
 		TOTPEnabled: user.TOTPEnabled, CreatedAt: user.CreatedAt, LastLoginAt: user.LastLoginAt,
 		Permissions: []string{},

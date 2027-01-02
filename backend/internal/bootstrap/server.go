@@ -492,11 +492,13 @@ func (s *Server) registerRoutes(
 
 	protected := api.Group("")
 	protected.Use(security.JWTAuthWithSession(s.jwtManager, s.authService))
+	secondaryGuard := security.NewSecondaryGuard()
 
 	{
 		protected.POST("/auth/logout", authHandler.Logout)
 		protected.GET("/auth/me", authHandler.Me)
 		protected.PUT("/auth/password", authHandler.ChangePassword)
+		protected.PUT("/auth/secondary-password", authHandler.UpdateSecondaryPassword(secondaryGuard))
 		protected.POST("/auth/mfa/enroll", authHandler.EnrollMFA)
 		protected.POST("/auth/mfa/confirm", authHandler.ConfirmMFA)
 		protected.POST("/auth/mfa/disable", authHandler.DisableMFA)
@@ -561,6 +563,7 @@ func (s *Server) registerRoutes(
 		{
 			credentialRead.GET("", credentialHandler.List)
 			credentialRead.GET("/:id", credentialHandler.Get)
+			credentialRead.POST("/:id/reveal", credentialHandler.Reveal(secondaryGuard))
 		}
 
 		credentialWrite := protected.Group("/credentials")
