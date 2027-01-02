@@ -178,7 +178,7 @@ func TestBuildLinuxSSHPlan(t *testing.T) {
 	if err := json.Unmarshal(decoded, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.TargetPort != 2222 || payload.WatchdogSeconds != 240 || payload.Password != password {
+	if payload.TargetPort != 2222 || payload.WatchdogSeconds != 240 || strings.Contains(string(decoded), password) || strings.Contains(string(decoded), `"password"`) {
 		t.Fatal("payload mismatch")
 	}
 }

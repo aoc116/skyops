@@ -84,6 +84,133 @@ type HardeningCredentialStore interface {
 	) error
 }
 
+// HardeningPasswordOverrideExecutor is optional. Never retry a remote command
+// after an ambiguous transport failure, only after rejected authentication.
+type HardeningPasswordOverrideExecutor interface {
+	ExecuteWithPasswordOverride(ctx context.Context, assetID int64, port int, command string, stdin, passwordOverride []byte) (string, error)
+}
+
+func rejectedSSH(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unable to authenticate") || strings.Contains(msg, "permission denied (") || msg == "authentication failed" || msg == "ssh authentication failed"
+}
+
+func hasLinuxMarker(output, marker string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == marker {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) rollbackLinux(ctx context.Context, id int64, job *models.HardeningJob, fallback []byte) error {
+	cmd := buildLinuxControlCommand(job.ID, "rollback")
+	out, err := s.executor.Execute(ctx, id, job.OriginalPort, cmd, nil)
+	if e, ok := s.executor.(HardeningPasswordOverrideExecutor); ok && len(fallback) > 0 && rejectedSSH(err) {
+		out, err = e.ExecuteWithPasswordOverride(ctx, id, job.OriginalPort, cmd, nil, fallback)
+	}
+	if err == nil && !hasLinuxMarker(out, "ROLLED_BACK") {
+		return notice("设备未返回回滚成功标记，请检查看门狗状态")
+	}
+	return err
+}
+
+func linuxConfirmationInput(password string, alreadyVerified bool) ([]byte, error) {
+	if password == "" {
+		return nil, nil
+	}
+	if err := ValidatePassword(password, 16, false, false, false, false); err != nil {
+		return nil, err
+	}
+	plain, err := json.Marshal(struct {
+		Change   bool   `json:"change_password"`
+		Password string `json:"new_password"`
+		Verified bool   `json:"password_already_verified,omitempty"`
+	}{true, password, alreadyVerified})
+	if err != nil {
+		return nil, err
+	}
+	defer wipeSecret(plain)
+	buf := make([]byte, base64.StdEncoding.EncodedLen(len(plain))+1)
+	base64.StdEncoding.Encode(buf, plain)
+	buf[len(buf)-1] = '\n'
+	return buf, nil
+}
+
+// A confirmed device can require a second attempt to verify or sync. Never
+// re-run the manager once it has removed the watchdog state.
+func (s *Service) confirmLinux(ctx context.Context, asset *HardeningAsset, job *models.HardeningJob, password string, change, retry bool) error {
+	if s.executor == nil {
+		return ErrHardeningRunnerUnavailable
+	}
+	var secret, input []byte
+	var err error
+	if change {
+		if password == "" {
+			return ErrInvalidPassword
+		}
+		input, err = linuxConfirmationInput(password, false)
+		if err != nil {
+			return err
+		}
+		defer wipeSecret(input)
+		secret = []byte(password)
+		defer wipeSecret(secret)
+	}
+	if job.RollbackAvailable {
+		var override HardeningPasswordOverrideExecutor
+		if retry {
+			err = s.executor.VerifySSHWithExistingCredential(ctx, asset, job.TargetPort)
+			if rejectedSSH(err) && change {
+				override, _ = s.executor.(HardeningPasswordOverrideExecutor)
+				if override == nil {
+					return ErrHardeningRunnerUnavailable
+				}
+				err = s.executor.VerifySSH(ctx, asset, job.TargetPort, secret)
+			}
+			if err != nil {
+				return explain(errors.Join(ErrHardeningVerification, err), ErrHardeningVerification.Error())
+			}
+		}
+		command := buildLinuxControlCommand(job.ID, "confirm")
+		var output string
+		if override != nil {
+			// PAM password history can reject an attempt to set the same password twice.
+			verifiedInput, encodeErr := linuxConfirmationInput(password, true)
+			if encodeErr != nil {
+				return encodeErr
+			}
+			defer wipeSecret(verifiedInput)
+			output, err = override.ExecuteWithPasswordOverride(ctx, asset.ID, job.TargetPort, command, verifiedInput, secret)
+		} else {
+			output, err = s.executor.Execute(ctx, asset.ID, job.TargetPort, command, input)
+		}
+		if err != nil || !hasLinuxMarker(output, "CONFIRMED") {
+			return explain(errors.Join(ErrHardeningVerification, err), "Linux 加固确认失败，请核对 SSH 端口和看门狗状态")
+		}
+		job.RollbackAvailable = false
+		job.PasswordChanged = change && hasLinuxMarker(output, "PASSWORD_CHANGED=YES")
+		if change && !job.PasswordChanged && override == nil {
+			return explain(ErrHardeningVerification, "设备已确认，但未返回密码修改成功标记，请核对登录密码后重试验证确认")
+		}
+	}
+	if change {
+		if err = s.executor.VerifySSH(ctx, asset, job.TargetPort, secret); err != nil {
+			return explain(errors.Join(ErrHardeningVerification, err), "设备已确认，新密码登录验证失败，凭证尚未同步，请通过控制台核对密码并重试验证确认")
+		}
+		job.PasswordChanged = true
+	} else if retry {
+		if err = s.executor.VerifySSHWithExistingCredential(ctx, asset, job.TargetPort); err != nil {
+			return ErrHardeningVerification
+		}
+	}
+	return nil
+}
+
 type HardeningRemoteExecutor interface {
 	Execute(
 		ctx context.Context,
@@ -607,7 +734,11 @@ func (s *Service) Execute(
 	}
 
 	if err != nil {
-		if job.Status != models.HardeningRolledBack {
+		if job.OSType == models.HardeningOSLinux && job.Status == models.HardeningVerifying {
+			job.ErrorMessage = sanitizeHardeningError(err)
+			job.AppendStep("linux.confirm", "failed", job.ErrorMessage, 0)
+			_ = s.repo.UpdateJob(ctx, job)
+		} else if job.Status != models.HardeningRolledBack {
 			job.Status = models.HardeningFailed
 			job.ErrorMessage = sanitizeHardeningError(err)
 			job.RollbackAvailable = false
@@ -689,7 +820,7 @@ func (s *Service) executeLinux(
 		return explain(err, "Linux 双端口部署失败，请检查 SSH 配置、执行权限和端口占用")
 	}
 
-	if !strings.Contains(output, "STAGING_READY") {
+	if !hasLinuxMarker(output, "STAGING_READY") {
 		return notice("Linux 未返回双端口部署成功标记，请核对 SSH 监听和看门狗状态")
 	}
 
@@ -699,68 +830,29 @@ func (s *Service) executeLinux(
 		return err
 	}
 
-	var verifyErr error
-	if changePassword {
-		verifyErr = s.executor.VerifySSH(ctx, asset, job.TargetPort, []byte(password))
-	} else {
-		verifyErr = s.executor.VerifySSHWithExistingCredential(ctx, asset, job.TargetPort)
-	}
-
-	if verifyErr != nil {
-		_, rollbackErr := s.executor.Execute(
-			ctx,
-			asset.ID,
-			job.OriginalPort,
-			buildLinuxControlCommand(job.ID, "rollback"),
-			nil,
-		)
-		if rollbackErr != nil {
+	if verifyErr := s.executor.VerifySSHWithExistingCredential(ctx, asset, job.TargetPort); verifyErr != nil {
+		var fallback []byte
+		if changePassword {
+			fallback = []byte(password)
+			defer wipeSecret(fallback)
+		}
+		if rollbackErr := s.rollbackLinux(ctx, asset.ID, job, fallback); rollbackErr != nil {
 			return explain(errors.Join(ErrHardeningVerification, rollbackErr), "新 SSH 端口验证失败，回滚命令也未成功，请立即通过控制台检查端口、看门狗和登录密码")
 		}
-
 		job.Status = models.HardeningRolledBack
 		job.RollbackAvailable = false
+		job.PasswordChanged = false
+		job.CredentialSynced = false
 		job.RolledBackAt = timePointer(time.Now().UTC())
-		job.FinishedAt = timePointer(time.Now().UTC())
-
-		if changePassword {
-			job.PasswordChanged = true
-			job.ErrorMessage = "新端口验证失败，SSH 配置已回滚；注意：密码修改不随配置回滚"
-			if syncErr := s.credentials.UpdatePasswordForAsset(
-				ctx,
-				asset.CredentialID,
-				asset.ID,
-				[]byte(password),
-			); syncErr != nil {
-				job.CredentialSynced = false
-				job.ErrorMessage += "；新密码同步失败，请重试凭证同步"
-			} else {
-				job.CredentialSynced = true
-			}
-		}
-
+		job.FinishedAt = job.RolledBackAt
+		job.ErrorMessage = "新 SSH 端口验证失败，已执行回滚，请检查白名单和原端口连接"
 		job.AppendStep("linux.verify", "failed", "新端口独立 SSH 验证失败，已请求设备端回滚", 0)
-		_ = s.repo.UpdateJob(ctx, job)
-		message := "新 SSH 端口验证失败，已执行回滚，请检查白名单和原端口连接"
-		if changePassword {
-			message = job.ErrorMessage
-		}
-		return explain(errors.Join(ErrHardeningVerification, verifyErr), message)
+		saveErr := s.repo.UpdateJob(ctx, job)
+		return explain(errors.Join(ErrHardeningVerification, verifyErr, saveErr), job.ErrorMessage)
 	}
-
-	_, err = s.executor.Execute(
-		ctx,
-		asset.ID,
-		job.TargetPort,
-		buildLinuxControlCommand(job.ID, "confirm"),
-		nil,
-	)
-	if err != nil {
-		return explain(err, "Linux 加固确认失败，请核对 SSH 端口和看门狗状态")
+	if err := s.confirmLinux(ctx, asset, job, password, changePassword, false); err != nil {
+		return err
 	}
-
-	job.PasswordChanged = changePassword
-	job.RollbackAvailable = false
 
 	if err := s.commitConfirmed(ctx, asset, job, password, changePassword); err != nil {
 		job.Status = models.HardeningVerifying
@@ -823,7 +915,7 @@ func (s *Service) executeWindows(
 		return explain(err, "Windows 加固部署失败，请检查 OpenSSH 连接、账号权限和 PowerShell 执行结果")
 	}
 
-	if !strings.Contains(output, "STAGING_READY") {
+	if !hasLinuxMarker(output, "STAGING_READY") {
 		return notice("Windows 未返回部署成功标记，请检查 RDP 端口及回滚计划任务")
 	}
 
@@ -846,6 +938,7 @@ func (s *Service) commitConfirmed(
 	var secret []byte
 	if updatePassword {
 		secret = []byte(password)
+		defer wipeSecret(secret)
 	}
 
 	return s.committer.CommitConfirmedHardening(
@@ -1163,44 +1256,33 @@ func (s *Service) VerifyAndConfirm(
 		return &response, nil
 	}
 
-	deviceAlreadyConfirmed := !job.RollbackAvailable
-
-	if !deviceAlreadyConfirmed {
+	if job.OSType == models.HardeningOSLinux {
+		if job.ChangePassword && job.RollbackAvailable {
+			policy, policyErr := s.resolvePolicy(ctx, job.PolicyID, asset.GroupName)
+			if policyErr != nil {
+				return nil, policyErr
+			}
+			if err := ValidatePassword(request.NewPassword, policy.PasswordLength, policy.PasswordRequireUpper, policy.PasswordRequireLower, policy.PasswordRequireDigit, policy.PasswordRequireSymbol); err != nil {
+				return nil, err
+			}
+		} else if request.PasswordChanged && !job.ChangePassword && !job.PasswordChanged {
+			return nil, notice("该任务未请求修改密码，请核对加固任务")
+		}
+		if err := s.confirmLinux(ctx, asset, job, request.NewPassword, job.ChangePassword || job.PasswordChanged || request.PasswordChanged, true); err != nil {
+			job.ErrorMessage = sanitizeHardeningError(err)
+			job.AppendStep("verification.retry", "failed", job.ErrorMessage, 0)
+			_ = s.repo.UpdateJob(ctx, job)
+			return nil, err
+		}
+	} else if job.RollbackAvailable {
 		if s.executor == nil {
 			return nil, ErrHardeningRunnerUnavailable
 		}
-		if job.OSType == models.HardeningOSLinux {
-			if request.PasswordChanged {
-				if err := ValidatePassword(request.NewPassword, 16, true, true, true, true); err != nil {
-					return nil, err
-				}
-				err = s.executor.VerifySSH(ctx, asset, job.TargetPort, []byte(request.NewPassword))
-			} else {
-				err = s.executor.VerifySSHWithExistingCredential(ctx, asset, job.TargetPort)
-			}
-		} else {
-			err = s.executor.VerifyRDP(ctx, asset.Host, job.TargetPort, 8*time.Second)
-		}
-
-		if err != nil {
+		if err = s.executor.VerifyRDP(ctx, asset.Host, job.TargetPort, 8*time.Second); err != nil {
 			job.AppendStep("verification.retry", "failed", "新端口验证失败，保留设备端回滚任务", 0)
 			_ = s.repo.UpdateJob(ctx, job)
 			return nil, explain(errors.Join(ErrHardeningVerification, err), ErrHardeningVerification.Error())
 		}
-
-		if job.OSType == models.HardeningOSLinux {
-			_, err = s.executor.Execute(
-				ctx,
-				asset.ID,
-				job.TargetPort,
-				buildLinuxControlCommand(job.ID, "confirm"),
-				nil,
-			)
-			if err != nil {
-				return nil, explain(err, "Linux 加固确认失败，请检查 SSH 连接及看门狗状态")
-			}
-		}
-
 		if job.OSType == models.HardeningOSWindows {
 			switch job.Mode {
 			case "rdp_ssh":

@@ -152,7 +152,13 @@ func (a hardeningRemoteAdapter) Execute(
 	command string,
 	stdin []byte,
 ) (string, error) {
-	client, cleanup, err := a.connect(ctx, assetID, port, nil)
+	return a.ExecuteWithPasswordOverride(ctx, assetID, port, command, stdin, nil)
+}
+
+var _ hardeningmodule.HardeningPasswordOverrideExecutor = hardeningRemoteAdapter{}
+
+func (a hardeningRemoteAdapter) ExecuteWithPasswordOverride(ctx context.Context, assetID int64, port int, command string, stdin, passwordOverride []byte) (string, error) {
+	client, cleanup, err := a.connect(ctx, assetID, port, passwordOverride)
 	if err != nil {
 		return "", err
 	}
@@ -286,6 +292,8 @@ func (a hardeningRemoteAdapter) connect(
 		}
 	}
 
+	defer clear(config.Password)
+	defer clear(config.PrivateKey)
 	client := sshprovider.NewClient()
 	if err := client.Connect(ctx, config); err != nil {
 		_ = client.Close()
@@ -349,12 +357,27 @@ func (c hardeningCommitter) CommitConfirmedHardeningTx(
 	jobID int64,
 ) error {
 	tx = tx.WithContext(ctx)
+	assetUpdates := map[string]any{"port": targetPort, "updated_at": time.Now().UTC()}
 	if updatePassword {
 		var credential models.Credential
-		if err := tx.First(&credential, credentialID).Error; err != nil {
+		if err := tx.Where("asset_id = ? AND status = 1", assetID).First(&credential, credentialID).Error; err != nil {
 			return err
 		}
 
+		// Do not overwrite an SSH key with password bytes. Insert a new
+		// asset-bound password record in this transaction to obtain its AAD ID.
+		if credential.CredentialType == "ssh_private_key" {
+			credential = models.Credential{
+				Name:           fmt.Sprintf("SSH root · %d · %d", assetID, jobID),
+				CredentialType: "ssh_password", Username: "root", AssetID: &assetID,
+				Ciphertext: []byte{}, Nonce: make([]byte, 12), KeyVersion: credential.KeyVersion,
+				CreatedBy: credential.CreatedBy, Status: 1,
+			}
+			if err := tx.Create(&credential).Error; err != nil {
+				return err
+			}
+			assetUpdates["credential_id"] = credential.ID
+		}
 		ciphertext, nonce, err := c.encryptor.Encrypt(newPassword, security.EncryptionContext{
 			CredentialID:   credential.ID,
 			AssetID:        assetID,
@@ -366,7 +389,7 @@ func (c hardeningCommitter) CommitConfirmedHardeningTx(
 		}
 
 		if err := tx.Model(&models.Credential{}).
-			Where("id = ?", credentialID).
+			Where("id = ?", credential.ID).
 			Updates(map[string]any{
 				"ciphertext": ciphertext,
 				"nonce":      nonce,
@@ -376,13 +399,12 @@ func (c hardeningCommitter) CommitConfirmedHardeningTx(
 		}
 	}
 
-	if err := tx.Model(&models.Asset{}).
-		Where("id = ?", assetID).
-		Updates(map[string]any{
-			"port":       targetPort,
-			"updated_at": time.Now().UTC(),
-		}).Error; err != nil {
-		return err
+	updated := tx.Model(&models.Asset{}).Where("id = ? AND credential_id = ?", assetID, credentialID).Updates(assetUpdates)
+	if updated.Error != nil {
+		return updated.Error
+	}
+	if updated.RowsAffected != 1 {
+		return hardeningmodule.ErrHardeningCredential
 	}
 
 	now := time.Now().UTC()

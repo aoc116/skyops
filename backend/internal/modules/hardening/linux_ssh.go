@@ -59,8 +59,6 @@ type LinuxSSHPayload struct {
 
 	ChangePassword bool `json:"change_password"`
 
-	Password string `json:"password"`
-
 	WatchdogSeconds int `json:"watchdog_seconds"`
 
 	PlatformSourceIP string `json:"platform_source_ip"`
@@ -385,7 +383,6 @@ func BuildLinuxSSHPlan(
 		AllowedCIDRs:     normalizedCIDRs,
 		RepairSSHLogin:   options.RepairSSHLogin,
 		ChangePassword:   options.ChangePassword,
-		Password:         options.Password,
 		WatchdogSeconds:  options.WatchdogSeconds,
 		PlatformSourceIP: options.PlatformSourceIP,
 		RunFirewall:      options.RunFirewall,
@@ -541,7 +538,6 @@ for k in required:
     print(k.upper()+"="+shlex.quote(str(d[k])))
 for k in ["repair_ssh_login","change_password","run_firewall"]:
     print(k.upper()+"="+("yes" if d.get(k) else "no"))
-print("NEW_PASSWORD="+shlex.quote(str(d.get("password",""))))
 print("PLATFORM_SOURCE="+shlex.quote(str(d.get("platform_source_ip",""))))
 print("ALLOWED_CIDRS_B64="+shlex.quote(__import__("base64").b64encode(json.dumps(d.get("allowed_cidrs",[])).encode()).decode()))
 ' <<< "$PAYLOAD"
@@ -573,6 +569,7 @@ chmod 0700 "$BASE"
 exec 9>"$BASE/lock"
 flock -x 9
 
+! compgen -G "$BASE/[0-9]*/state" >/dev/null || die "another hardening transaction is pending"
 [[ ! -e "$JOB_DIR" ]] ||
     die "hardening job already exists"
 
@@ -582,12 +579,22 @@ cp -p "$SSHD_CONFIG" "$JOB_DIR/backup" ||
     die "cannot backup sshd_config"
 
 cleanup_on_failure() {
-    local rc=$?
+    local rc=$? failed=no
     if ((rc != 0)); then
         if [[ -f "$JOB_DIR/backup" ]]; then
-            cp -p "$JOB_DIR/backup" "$SSHD_CONFIG" || true
-            "$SSHD" -t -f "$SSHD_CONFIG" || true
-            systemctl reload "$SSH_SERVICE" || true
+            cp -p "$JOB_DIR/backup" "$SSHD_CONFIG" &&
+                "$SSHD" -t -f "$SSHD_CONFIG" &&
+                { systemctl reload "$SSH_SERVICE" || systemctl restart "$SSH_SERVICE"; } ||
+                failed=yes
+        fi
+        if [[ "${FW_NEW:-no}" == yes ]]; then
+            firewall_remove "$TARGET_PORT" && rm -f "$FW/$TARGET_PORT" || failed=yes
+        fi
+        if [[ "${SEL_NEW:-no}" == yes ]]; then
+            semanage port -d -p tcp "$TARGET_PORT" || failed=yes
+        fi
+        if [[ "$failed" == no ]]; then
+            rm -rf "$JOB_DIR"
         fi
     fi
 }
@@ -687,77 +694,7 @@ printf '%s\n' "$STAGE_PORTS" | grep -qx "$ORIGINAL_PORT" ||
 printf '%s\n' "$STAGE_PORTS" | grep -qx "$TARGET_PORT" ||
     die "staging config does not enable target port"
 
-firewall_remove() {
-    local port="$1"
-    local binary
-    local chain="SKYSSH31_${port}"
-
-    for binary in iptables ip6tables; do
-        command -v "$binary" >/dev/null 2>&1 || continue
-
-        while "$binary" -w -C INPUT \
-            -p tcp --dport "$port" -j "$chain" \
-            2>/dev/null; do
-            "$binary" -w -D INPUT \
-                -p tcp --dport "$port" -j "$chain" || return 1
-        done
-
-        if "$binary" -w -S "$chain" >/dev/null 2>&1; then
-            "$binary" -w -F "$chain" &&
-            "$binary" -w -X "$chain" || return 1
-        fi
-    done
-}
-
-firewall_load() {
-    local port="$1"
-    local binary
-    local cidr
-    local family
-    local chain="SKYSSH31_${port}"
-
-    firewall_remove "$port" || return 1
-
-    for binary in iptables ip6tables; do
-        if ! command -v "$binary" >/dev/null 2>&1; then
-            if [[ "$binary" == "ip6tables" ]] &&
-               [[ ! -e /proc/net/if_inet6 ]]; then
-                continue
-            fi
-            return 1
-        fi
-
-        "$binary" -w -N "$chain" || return 1
-
-        if [[ "$binary" == "iptables" ]]; then
-            family=4
-        else
-            family=6
-        fi
-
-        while IFS= read -r cidr; do
-            [[ -n "$cidr" ]] || continue
-
-            if [[ "$family" == "4" && "$cidr" == *:* ]]; then
-                continue
-            fi
-
-            if [[ "$family" == "6" && "$cidr" != *:* ]]; then
-                continue
-            fi
-
-            "$binary" -w -A "$chain" \
-                -s "$cidr" -j ACCEPT || return 1
-        done < "$JOB_DIR/cidrs"
-
-        "$binary" -w -A "$chain" -j DROP || return 1
-
-        "$binary" -w -I INPUT 1 \
-            -p tcp --dport "$port" \
-            -j "$chain" || return 1
-    done
-}
-
+` + linuxFirewall + `
 python3 - "$ALLOWED_CIDRS_B64" "$JOB_DIR/cidrs" <<'PY'
 import base64,json,sys
 items=json.loads(base64.b64decode(sys.argv[1]))
@@ -792,20 +729,25 @@ fi
 FW_NEW=no
 
 if [[ "$RUN_FIREWALL" == "yes" ]]; then
-    firewall_load "$TARGET_PORT" ||
-        die "cannot install target port firewall rules"
-
+    mkdir -p -m 0700 "$FW"
+    [[ ! -e "$FW/$TARGET_PORT" && ! -e "$FW/firewalld-$TARGET_PORT.rules" &&
+       ! -e "$FW/ufw-$TARGET_PORT.rules" ]] || die "target firewall already managed"
+    for binary in iptables ip6tables; do
+        if command -v "$binary" >/dev/null && "$binary" -w -S "SKYSSH31_$TARGET_PORT" >/dev/null 2>&1; then
+            die "target chain already exists"
+        fi
+    done
     FW_NEW=yes
-
-    mkdir -p "$FW"
 
     cp "$JOB_DIR/cidrs" "$FW/$TARGET_PORT"
     chmod 0600 "$FW/$TARGET_PORT"
+    firewall_load "$TARGET_PORT" ||
+        die "cannot install target port firewall rules"
 
     cat > "$UNIT" <<'EOF'
 [Unit]
 Description=Xiagaoxiagmu SSH hardening firewall for port %i
-After=network-pre.target
+After=network-pre.target firewalld.service ufw.service
 
 [Service]
 Type=oneshot
@@ -826,6 +768,7 @@ WATCHDOG_SECONDS=$WATCHDOG_SECONDS
 SSH_SERVICE=$SSH_SERVICE
 FW_NEW=$FW_NEW
 SEL_NEW=$SEL_NEW
+CHANGE_PASSWORD=$CHANGE_PASSWORD
 EOF
 
 chmod 0600 "$JOB_DIR/state"
@@ -842,7 +785,7 @@ install -o root -g root -m 0700 \
 nohup setsid bash -c '
     exec "$1" --watchdog "$2"
 ' _ "$JOB_DIR/manager.sh" "$JOB_ID" \
-    >/dev/null 2>&1 </dev/null &
+    >/dev/null 2>&1 </dev/null 9>&- &
 
 cat "$JOB_DIR/stage" > "$SSHD_CONFIG"
 
@@ -874,19 +817,6 @@ done
 [[ "$LISTENING" == "yes" ]] ||
     die "target port did not start listening"
 
-if [[ "$CHANGE_PASSWORD" == "yes" ]]; then
-    printf 'root:%s\n' "$NEW_PASSWORD" | chpasswd ||
-        die "root password update failed"
-
-    unset NEW_PASSWORD
-
-    printf '%s\n' \
-        "PASSWORD_CHANGED=YES" \
-        > "$JOB_DIR/password-state"
-
-    chmod 0600 "$JOB_DIR/password-state"
-fi
-
 trap - EXIT
 
 printf '%s\n' "STAGING_READY"
@@ -894,7 +824,6 @@ printf '%s\n' "JOB_ID=$JOB_ID"
 printf '%s\n' "ORIGINAL_PORT=$ORIGINAL_PORT"
 printf '%s\n' "TARGET_PORT=$TARGET_PORT"
 printf '%s\n' "WATCHDOG_SECONDS=$WATCHDOG_SECONDS"
-printf '%s\n' "PASSWORD_CHANGED=$CHANGE_PASSWORD"
 `
 
 const linuxSSHManagerScript = `#!/usr/bin/env bash
@@ -912,71 +841,7 @@ die() {
     exit 1
 }
 
-firewall_remove() {
-    local port="$1"
-    local binary
-    local chain="SKYSSH31_${port}"
-
-    for binary in iptables ip6tables; do
-        command -v "$binary" >/dev/null 2>&1 || continue
-
-        while "$binary" -w -C INPUT \
-            -p tcp --dport "$port" -j "$chain" \
-            2>/dev/null; do
-            "$binary" -w -D INPUT \
-                -p tcp --dport "$port" -j "$chain" || return 1
-        done
-
-        if "$binary" -w -S "$chain" >/dev/null 2>&1; then
-            "$binary" -w -F "$chain"
-            "$binary" -w -X "$chain"
-        fi
-    done
-}
-
-firewall_load() {
-    local port="$1"
-    local binary
-    local cidr
-    local chain="SKYSSH31_${port}"
-
-    [[ -f "$FW/$port" ]] || return 1
-
-    firewall_remove "$port" || return 1
-
-    for binary in iptables ip6tables; do
-        if ! command -v "$binary" >/dev/null 2>&1; then
-            if [[ "$binary" == "ip6tables" ]] &&
-               [[ ! -e /proc/net/if_inet6 ]]; then
-                continue
-            fi
-            return 1
-        fi
-
-        "$binary" -w -N "$chain" || return 1
-
-        while IFS= read -r cidr; do
-            [[ -n "$cidr" ]] || continue
-
-            if [[ "$binary" == "iptables" && "$cidr" == *:* ]]; then
-                continue
-            fi
-
-            if [[ "$binary" == "ip6tables" && "$cidr" != *:* ]]; then
-                continue
-            fi
-
-            "$binary" -w -A "$chain" \
-                -s "$cidr" -j ACCEPT || return 1
-        done < "$FW/$port"
-
-        "$binary" -w -A "$chain" -j DROP || return 1
-
-        "$binary" -w -I INPUT 1 \
-            -p tcp --dport "$port" -j "$chain" || return 1
-    done
-}
-
+` + linuxFirewall + `
 load_state() {
     local job_id="$1"
 
@@ -995,6 +860,7 @@ load_state() {
 }
 
 rollback() {
+    local cleanup_failed=no
     local job_id="$1"
 
     load_state "$job_id"
@@ -1007,9 +873,11 @@ rollback() {
             "xiagaoxiagmu-ssh-firewall@${TARGET_PORT}.service" \
             2>/dev/null || true
 
-        firewall_remove "$TARGET_PORT" || true
-
-        rm -f "$FW/$TARGET_PORT"
+        if firewall_remove "$TARGET_PORT"; then
+            rm -f "$FW/$TARGET_PORT"
+        else
+            cleanup_failed=yes
+        fi
     fi
 
     if [[ "$SEL_NEW" == "yes" ]]; then
@@ -1021,6 +889,7 @@ rollback() {
     systemctl reload "$SSH_SERVICE" ||
         systemctl restart "$SSH_SERVICE" ||
         die "SSH rollback reload failed"
+    [[ "$cleanup_failed" == no ]] || die "firewall cleanup incomplete"
 
     rm -rf "$JOB_DIR"
 
@@ -1037,6 +906,25 @@ confirm() {
 
     [[ "$login_port" == "$TARGET_PORT" ]] ||
         die "confirmation must be executed through the new SSH port"
+
+    local encoded="" secret=""
+    if [[ "$CHANGE_PASSWORD" == yes ]]; then
+        IFS= read -r -t 10 encoded || die "missing confirmation payload"
+        secret="$(printf '%s' "$encoded" | python3 -c '
+import base64,json,sys
+try:
+    data=json.loads(base64.b64decode(sys.stdin.buffer.read(),validate=True).decode("utf8"))
+    secret=data["new_password"]
+    if data["change_password"] is not True or not isinstance(secret,str) or not 16 <= len(secret.encode()) <= 512 or any(x in secret for x in ":\r\n\x00"):
+        raise ValueError()
+    if data.get("password_already_verified") is not True:
+        sys.stdout.buffer.write(secret.encode())
+except Exception:
+    sys.exit(1)
+')" || die "invalid confirmation payload"
+        unset encoded
+        [[ -z "$secret" ]] || command -v chpasswd >/dev/null || die "chpasswd unavailable"
+    fi
 
     local sshd
     sshd="$(command -v sshd || true)"
@@ -1059,13 +947,20 @@ confirm() {
     if [[ "$FW_NEW" == "yes" ]]; then
         systemctl daemon-reload
 
+        managed_rules persist "$TARGET_PORT" || die "cannot persist firewall rules"
         systemctl enable --now \
             "xiagaoxiagmu-ssh-firewall@${TARGET_PORT}.service" ||
             die "cannot persist SSH firewall service"
     fi
 
+    if [[ "$CHANGE_PASSWORD" == yes ]]; then
+        if [[ -n "$secret" ]]; then
+            printf 'root:%s\n' "$secret" | chpasswd || die "password change failed"
+        fi
+        unset secret
+        printf '%s\n' "PASSWORD_CHANGED=YES"
+    fi
     rm -rf "$JOB_DIR"
-
     printf '%s\n' "CONFIRMED"
 }
 
@@ -1078,7 +973,7 @@ case "${1:-}" in
 
     --firewall-stop)
         [[ "${2:-}" =~ ^[0-9]+$ ]] || exit 2
-        firewall_remove "$2"
+        remove_chains "$2"
         exit $?
         ;;
 
