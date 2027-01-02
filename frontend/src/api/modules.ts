@@ -15,7 +15,23 @@ export interface PageResult<T> {
   page_size?: number
 }
 
+export interface SecondaryPasswordRequest {
+  current_login_password: string
+  current_secondary_password?: string
+  new_secondary_password: string
+}
+
+export interface RevealedCredential {
+  id: number
+  name: string
+  credential_type: string
+  username: string
+  secret: string
+  revealed_at: string
+}
+
 export interface UserInfo {
+  secondary_password_configured?: boolean
   id: number
   username: string
   email: string
@@ -436,6 +452,10 @@ function cdnPath(id: number): string {
 }
 
 export const authAPI = {
+  updateSecondaryPassword(data: SecondaryPasswordRequest) {
+    return apiPut<{ secondary_password_configured: boolean }>('/auth/secondary-password', data)
+  },
+
   login(data: LoginRequest) {
     return apiPost<LoginResponse>('/auth/login', data, {
       skipAuth: true,
@@ -550,6 +570,11 @@ export const assetsAPI = {
 }
 
 export const credentialsAPI = {
+  reveal(id: number, secondaryPassword: string, signal?: AbortSignal) {
+    return apiPost<RevealedCredential>(`/credentials/${id}/reveal`,
+      { secondary_password: secondaryPassword }, { signal })
+  },
+
   async list(): Promise<CredentialMetadata[]> {
     const pageSize = 100
     const records = new Map<number, CredentialMetadata>()

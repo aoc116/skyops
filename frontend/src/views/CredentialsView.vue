@@ -25,8 +25,7 @@
       <div>
         <strong>凭证安全保护已启用</strong>
         <p>
-          凭证通过 AES-256-GCM 加密保存，页面仅展示脱敏元数据，
-          不提供明文读取功能。
+          凭证通过 AES-256-GCM 加密保存，默认脱敏隐藏。输入二级操作密码后可临时查看 60 秒。
         </p>
       </div>
     </div>
@@ -106,14 +105,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="凭证内容" min-width="155">
+        <el-table-column label="凭证内容" min-width="180">
           <template #default="{ row }">
             <span class="masked-value">
-              {{ row.secret_configured === false ? '未配置' : '••••••••' }}
+              {{ row.secret_configured ? '••••••••' : '未配置' }}
             </span>
-            <el-tooltip content="凭证明文不可查看">
-              <el-icon class="lock-icon"><Lock /></el-icon>
-            </el-tooltip>
+            <el-button v-if="row.secret_configured && auth.hasPermission('credentials.use')"
+              link type="primary" @click="revealDialog?.open(row as CredentialMetadata)">查看</el-button>
           </template>
         </el-table-column>
 
@@ -168,6 +166,7 @@
       </el-table>
     </el-card>
 
+    <CredentialRevealDialog ref="revealDialog" />
     <el-dialog
       v-model="dialogVisible"
       :title="editing ? '编辑凭证' : '添加凭证'"
@@ -178,7 +177,7 @@
       <el-alert
         v-if="editing"
         title="安全提示"
-        description="保存时必须重新输入原密码或密钥，或输入新值进行替换。系统不会回显原内容。"
+        description="保存时必须重新输入原密码或密钥，或输入新值进行替换。编辑表单不会自动填入原内容。"
         type="info"
         :closable="false"
         show-icon
@@ -244,7 +243,7 @@
           />
           <div class="field-hint">
             <el-icon><Lock /></el-icon>
-            提交后立即交由服务端加密，不会回显明文。
+            提交后由服务端加密，查看时需验证二级操作密码。
           </div>
         </el-form-item>
 
@@ -286,6 +285,9 @@ import {
 import { useAuthStore } from '../stores/auth'
 import { getErrorMessage } from '../api/http'
 
+import CredentialRevealDialog from '../components/CredentialRevealDialog.vue'
+
+const revealDialog = ref<InstanceType<typeof CredentialRevealDialog>>()
 const auth = useAuthStore()
 
 const loading = ref(false)

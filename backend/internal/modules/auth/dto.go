@@ -35,17 +35,18 @@ type ChangePasswordRequest struct {
 }
 
 type UserResponse struct {
-	ID          int64      `json:"id"`
-	Username    string     `json:"username"`
-	Email       *string    `json:"email,omitempty"`
-	DisplayName string     `json:"display_name"`
-	Status      int16      `json:"status"`
-	IsSuperuser bool       `json:"is_superuser"`
-	Roles       []string   `json:"roles"`
-	Permissions []string   `json:"permissions"`
-	TOTPEnabled bool       `json:"totp_enabled"`
-	CreatedAt   time.Time  `json:"created_at"`
-	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
+	SecondaryPasswordConfigured bool       `json:"secondary_password_configured"`
+	ID                          int64      `json:"id"`
+	Username                    string     `json:"username"`
+	Email                       *string    `json:"email,omitempty"`
+	DisplayName                 string     `json:"display_name"`
+	Status                      int16      `json:"status"`
+	IsSuperuser                 bool       `json:"is_superuser"`
+	Roles                       []string   `json:"roles"`
+	Permissions                 []string   `json:"permissions"`
+	TOTPEnabled                 bool       `json:"totp_enabled"`
+	CreatedAt                   time.Time  `json:"created_at"`
+	LastLoginAt                 *time.Time `json:"last_login_at,omitempty"`
 }
 
 type AuthResponse struct {

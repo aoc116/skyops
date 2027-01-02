@@ -246,7 +246,7 @@ http.interceptors.response.use(
       unauthorizedHandler?.()
     }
 
-    if (!shouldSkipError(original)) {
+    if (!axios.isCancel(error) && !shouldSkipError(original)) {
       ElMessage.error(safeErrorMessage(error))
     }
 
