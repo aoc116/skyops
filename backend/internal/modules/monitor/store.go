@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/models"
 	"gorm.io/gorm"
 )
 
@@ -82,37 +83,29 @@ const relayEnabled = `(to_jsonb(r)->>'deleted_at') IS NULL AND (
 )`
 
 type IdentityRow struct {
-	ID        int64
-	AssetType string
-	Provider  string
-	OS        string
-	Protocol  string
+	ID             int64
+	AssetType      string
+	Provider       string
+	Port           *int
+	OS             string
+	OSType         string
+	Protocol       string
+	RemoteProtocol string
+	PlatformLabel  string
 }
 
-const assetIdentity = `a.id, a.type::text AS asset_type,
+// Select only identity fields, never the full metadata or credential.
+const assetIdentity = `a.id, a.type::text AS asset_type, a.port,
 coalesce(a.provider,'') AS provider,
-coalesce(a.metadata->>'os_type', a.metadata->>'os', '') AS os,
-coalesce(a.metadata->>'protocol', a.metadata->>'remote_protocol', '') AS protocol`
+a.metadata->>'os' AS os, a.metadata->>'os_type' AS os_type,
+a.metadata->>'protocol' AS protocol, a.metadata->>'remote_protocol' AS remote_protocol,
+a.metadata->>'platform' AS platform_label`
 
-// Windows overrides an inconsistent SSH label. A generic server without any
-// affirmative Linux/SSH identity is Other, never assumed Linux here.
-func classifyAsset(kind, provider, osName, protocol string) Platform {
-	values := []string{kind, provider, osName, protocol}
-	for _, v := range values {
-		v = strings.ToLower(strings.TrimSpace(v))
-		if v == "rdp" || v == "rdp_server" || strings.HasPrefix(v, "windows") ||
-			strings.HasPrefix(v, "win_server") {
-			return Windows
-		}
-	}
-	for _, v := range values {
-		v = strings.ToLower(strings.TrimSpace(v))
-		switch v {
-		case "linux", "ssh", "linux_server", "ubuntu", "debian", "centos", "rocky", "alpine", "rhel", "fedora", "alma", "almalinux":
-			return Linux
-		}
-	}
-	return Other
+func classifyAsset(r IdentityRow) Platform {
+	a := models.Asset{Type: models.AssetType(r.AssetType), Provider: r.Provider, Port: r.Port,
+		Metadata: map[string]any{"os": r.OS, "os_type": r.OSType, "protocol": r.Protocol,
+			"remote_protocol": r.RemoteProtocol, "platform": r.PlatformLabel}}
+	return a.RemotePlatform()
 }
 
 func (s *SQLStore) ListTargets(ctx context.Context, kind Kind) ([]Target, error) {
@@ -125,7 +118,7 @@ func (s *SQLStore) ListTargets(ctx context.Context, kind Kind) ([]Target, error)
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, Target{ID: r.ID, Kind: kind, Platform: classifyAsset(r.AssetType, r.Provider, r.OS, r.Protocol)})
+			out = append(out, Target{ID: r.ID, Kind: kind, Platform: classifyAsset(r)})
 		}
 	case RelayKind:
 		var rows []struct{ ID int64 }
@@ -328,7 +321,7 @@ func (s *SQLStore) Snapshot(ctx context.Context) (Snapshot, error) {
 			return err
 		}
 		for _, a := range assets {
-			p := classifyAsset(a.IdentityRow.AssetType, a.IdentityRow.Provider, a.IdentityRow.OS, a.IdentityRow.Protocol)
+			p := classifyAsset(a.IdentityRow)
 			state, lat, checked, probeErr := effective(nativeState(a.NativeState), parseLatency(a.NativeLatency), a.NativeCheckedAt, a.ResultRow)
 			x := AssetSnapshot{ID: a.IdentityRow.ID, Name: a.Name, GroupID: a.GroupID, GroupName: a.GroupName,
 				Platform: p, State: state, LatencyMS: lat, CheckedAt: checked, ProbeError: probeErr}
