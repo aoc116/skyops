@@ -5,11 +5,13 @@ import (
 	"errors"
 	"math"
 	"time"
+
+	"github.com/aoc116/xiagaoxiagmu/backend/internal/models"
 )
 
 type Kind string
 type State string
-type Platform string
+type Platform = models.AssetPlatform
 
 const (
 	AssetKind Kind = "asset"
@@ -19,9 +21,9 @@ const (
 	Offline State = "offline"
 	Unknown State = "unknown"
 
-	Linux   Platform = "linux"
-	Windows Platform = "windows"
-	Other   Platform = "other"
+	Linux   Platform = models.PlatformLinux
+	Windows Platform = models.PlatformWindows
+	Other   Platform = models.PlatformOther
 )
 
 const ProbeTimeout = 20 * time.Second
@@ -85,10 +87,11 @@ type Target struct {
 }
 
 type Outcome struct {
-	State      State
-	LatencyMS  *int64
-	CheckedAt  time.Time
-	ProbeError bool
+	State        State
+	LatencyMS    *int64
+	CheckedAt    time.Time
+	ProbeError   bool
+	MetricsError string `json:"-"` // Diagnostic only; never changes network health.
 }
 
 func normalizeState(s State) State {

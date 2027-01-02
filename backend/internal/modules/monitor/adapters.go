@@ -33,7 +33,19 @@ func AssetProbe(service AssetProber) ProbeFunc {
 			return Outcome{State: Offline}, nil
 		}
 		rtt := result.LatencyMS
-		return Outcome{State: Online, LatencyMS: &rtt}, nil
+		out := Outcome{State: Online, LatencyMS: &rtt}
+		if target.Platform == Linux {
+			// TestConnection returns sanitized diagnostics. Never forward
+			// arbitrary SSH output from an alternative prober to the log.
+			switch result.MetricsError {
+			case "":
+			case "资产尚未绑定 SSH 凭证", "Linux 指标采集器未初始化", "Linux 指标采集服务未初始化", "指标序列化失败", "指标持久化仓储未初始化", "指标持久化失败", "SSH 指标采集超时", "Linux 指标数据解析失败", "SSH 指标采集失败":
+				out.MetricsError = result.MetricsError
+			default:
+				out.MetricsError = "SSH 指标采集失败"
+			}
+		}
+		return out, nil
 	}
 }
 

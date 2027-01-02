@@ -133,20 +133,49 @@ func TestOverviewAuthorizationFiltersAssetsAndGroups(t *testing.T) {
 }
 
 func TestClassifyWindowsOverridesSSH(t *testing.T) {
-	if classifyAsset("server", "ssh", "Windows Server 2022", "ssh") != Windows {
-		t.Fatal("Windows treated as Linux")
+	p := 3389
+	for _, tc := range []struct {
+		row  IdentityRow
+		want Platform
+	}{
+		{IdentityRow{AssetType: "server"}, Linux},
+		{IdentityRow{AssetType: "cloud"}, Linux},
+		{IdentityRow{AssetType: "server", Provider: "ssh"}, Linux},
+		{IdentityRow{AssetType: "server", Provider: "ssh", OS: "Windows Server 2022", Protocol: "ssh"}, Windows},
+		{IdentityRow{AssetType: "rdp_server", Provider: "ssh"}, Windows},
+		{IdentityRow{AssetType: "cloud", Provider: " Win "}, Windows},
+		{IdentityRow{AssetType: "server", OS: "linux", OSType: "Win2019"}, Windows},
+		{IdentityRow{AssetType: "cloud", Protocol: "ssh", RemoteProtocol: "RDP"}, Windows},
+		{IdentityRow{AssetType: "server", Provider: "cloud-windows"}, Windows},
+		{IdentityRow{AssetType: "server", Port: &p}, Windows},
+		{IdentityRow{AssetType: "cloud", Port: &p, OS: "Linux"}, Linux},
+		{IdentityRow{AssetType: "server", Port: &p, Provider: "ssh"}, Windows},
+		{IdentityRow{AssetType: "server", PlatformLabel: "win_server"}, Windows},
+		{IdentityRow{AssetType: "linux_ssh", Port: &p}, Linux},
+		{IdentityRow{AssetType: "panel", Provider: "bt", Protocol: "https"}, Other},
+		{IdentityRow{AssetType: "panel", Provider: "1panel", OS: "linux"}, Other},
+		{IdentityRow{AssetType: "server", Provider: "bt"}, Other},
+		{IdentityRow{AssetType: "cloud", Provider: "1Panel"}, Other},
+		{IdentityRow{AssetType: "cdn_node", Protocol: "ssh"}, Other},
+		{IdentityRow{AssetType: "network", Provider: "ssh"}, Other},
+		{IdentityRow{AssetType: "database", OS: "ubuntu"}, Other},
+		{IdentityRow{AssetType: "server", OS: "darwin"}, Other},
+	} {
+		if got := classifyAsset(tc.row); got != tc.want {
+			t.Errorf("%+v: got %s want %s", tc.row, got, tc.want)
+		}
 	}
-	if classifyAsset("rdp_server", "ssh", "", "") != Windows {
-		t.Fatal("RDP treated as Linux")
+}
+
+func TestDefaultLinuxTop(t *testing.T) {
+	now := time.Now().UTC()
+	snap := Snapshot{Settings: Settings{SettingsInput: DefaultSettings()}}
+	for i, kind := range []string{"server", "cloud", "rdp_server", "panel"} {
+		snap.Assets = append(snap.Assets, AssetSnapshot{ID: int64(i + 1), Platform: classifyAsset(IdentityRow{AssetType: kind}), State: Online, CheckedAt: &now, MetricsAt: &now, Metrics: &LinuxMetrics{CPUUsagePercent: metric(float64(20 + i))}})
 	}
-	if classifyAsset("server", "ssh", "", "") != Linux {
-		t.Fatal("SSH not classified")
-	}
-	if classifyAsset("panel", "bt", "", "https") != Other {
-		t.Fatal("panel treated as Linux")
-	}
-	if classifyAsset("server", "", "", "") != Other {
-		t.Fatal("unidentified server treated as Linux")
+	top := Aggregate(snap, now).Top
+	if top.LinuxTotalCount != 2 || top.LinuxFreshCount != 2 || len(top.CPU) != 2 || top.CPU[0].AssetID != 2 || top.CPU[1].AssetID != 1 {
+		t.Fatalf("unexpected top: %+v", top)
 	}
 }
 

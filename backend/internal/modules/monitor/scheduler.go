@@ -391,6 +391,9 @@ func (s *Scheduler) probe(parent context.Context, t Target) (out Outcome, failed
 	if err != nil || ctx.Err() != nil {
 		result = Outcome{State: Unknown, ProbeError: true}
 	}
+	if s.log != nil && t.Kind == AssetKind && t.Platform == Linux && result.MetricsError != "" {
+		s.log.WarnContext(ctx, "Linux 指标采集失败", "asset_id", t.ID, "metrics_error", result.MetricsError)
+	}
 	out = NormalizeOutcome(result, time.Now())
 	return out, out.ProbeError
 }

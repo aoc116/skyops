@@ -1,19 +1,25 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	assetmodule "github.com/aoc116/xiagaoxiagmu/backend/internal/modules/assets"
 )
 
-type assetProbeFake struct{ mode string }
+type assetProbeFake struct {
+	mode       string
+	metricsErr string
+}
 
 func (f *assetProbeFake) TestConnection(_ context.Context, _ int64, mode string) (*assetmodule.TestResponse, error) {
 	f.mode = mode
-	return &assetmodule.TestResponse{Success: true, LatencyMS: 42}, nil
+	return &assetmodule.TestResponse{Success: true, LatencyMS: 42, MetricsError: f.metricsErr}, nil
 }
 
 func TestAssetAdapterMode(t *testing.T) {
@@ -52,5 +58,32 @@ func TestRelayProbeDoesNotInventOffline(t *testing.T) {
 	result, err := probe(context.Background(), Target{ID: 1, Kind: RelayKind})
 	if err != nil || result.State != Offline {
 		t.Fatal("fresh persisted offline result not recognized")
+	}
+}
+
+func TestMetricsErrorKeepsNetworkOnline(t *testing.T) {
+	for _, tc := range []struct {
+		platform  Platform
+		raw, want string
+	}{
+		{Linux, "SSH 指标采集超时", "SSH 指标采集超时"},
+		{Linux, "资产尚未绑定 SSH 凭证", "资产尚未绑定 SSH 凭证"},
+		{Linux, "password=PRIVATE", "SSH 指标采集失败"},
+		{Linux, "", ""}, {Windows, "SSH 指标采集超时", ""}, {Other, "SSH 指标采集超时", ""},
+	} {
+		fake := &assetProbeFake{metricsErr: tc.raw}
+		var log bytes.Buffer
+		probe := AssetProbe(fake)
+		s, err := NewScheduler(newFake(true), probe, probe, slog.New(slog.NewJSONHandler(&log, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, failed := s.probe(context.Background(), Target{ID: 24, Kind: AssetKind, Platform: tc.platform})
+		if failed || out.ProbeError || out.State != Online || out.LatencyMS == nil || *out.LatencyMS != 42 || out.MetricsError != tc.want {
+			t.Fatalf("unexpected outcome %+v", out)
+		}
+		if strings.Contains(log.String(), "PRIVATE") || (tc.want == "" && log.Len() != 0) || (tc.want != "" && (!strings.Contains(log.String(), tc.want) || !strings.Contains(log.String(), `"asset_id":24`))) {
+			t.Fatalf("bad diagnostic: %s", log.String())
+		}
 	}
 }

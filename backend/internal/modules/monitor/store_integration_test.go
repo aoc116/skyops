@@ -72,7 +72,7 @@ func TestMonitorSQLStoreIntegration(t *testing.T) {
 		id BIGINT PRIMARY KEY,name TEXT NOT NULL,color TEXT,sort_order INT NOT NULL DEFAULT 0
 	);
 	CREATE TABLE assets (
-		id BIGINT PRIMARY KEY,name TEXT NOT NULL,type TEXT NOT NULL,provider TEXT,
+		id BIGINT PRIMARY KEY,name TEXT NOT NULL,type TEXT NOT NULL,provider TEXT,port INTEGER,
 		metadata JSONB NOT NULL DEFAULT '{}'::jsonb,status SMALLINT NOT NULL DEFAULT 1,
 		group_id BIGINT REFERENCES asset_groups(id) ON DELETE SET NULL,
 		deleted_at TIMESTAMPTZ,last_health_status TEXT,last_health_check_at TIMESTAMPTZ,
@@ -152,6 +152,60 @@ func TestMonitorSQLStoreIntegration(t *testing.T) {
 		len(aggregate.Top.CPU) != 1 || aggregate.Top.CPU[0].AssetID != 1 {
 		t.Fatal("SQL-derived aggregation is incorrect")
 	}
+	// Reproduce the manual form defaults and deliberately seed stale identity
+	// conflicts with otherwise valid metrics. Non-Linux data must never escape.
+	if err := db.Exec(`INSERT INTO assets(id,name,type,provider,metadata,port,last_health_status,last_health_check_at,last_metrics,last_metrics_at)
+ SELECT x.id,x.name,x.kind,x.provider,x.meta::jsonb,x.port,'healthy',now(),a.last_metrics,now()
+ FROM assets a CROSS JOIN (VALUES
+ (6,'Manual server','server','','{}',22),
+ (7,'Manual cloud','cloud','','{}',NULL),
+ (8,'Implicit RDP','server','','{}',3389),
+ (9,'Conflicting OS','server','ssh','{"os_type":"linux","os":"win"}',22),
+ (10,'Conflicting protocol','cloud','ssh','{"protocol":"ssh","remote_protocol":"rdp"}',22),
+ (11,'Panel','panel','1panel','{"os":"linux"}',22),
+ (12,'CDN','cdn_node','skycdn','{"protocol":"ssh"}',22),
+ (13,'Explicit Linux','server','','{"os":"linux"}',3389),
+ (14,'Provider','cloud','windows','{}',3389)
+ ) x(id,name,kind,provider,meta,port) WHERE a.id=1`).Error; err != nil {
+		t.Fatal(err)
+	}
+	targets, err = store.ListTargets(ctx, AssetKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err = store.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []Platform{Linux, Windows, Other, Linux, Linux, Windows, Windows, Windows, Other, Other, Linux, Windows}
+	if len(targets) != len(expected) || len(snap.Assets) != len(expected) {
+		t.Fatal("inventory mismatch")
+	}
+	for i, want := range expected {
+		a := snap.Assets[i]
+		if a.ID != targets[i].ID || targets[i].Platform != want || a.Platform != want || (a.Metrics != nil) != (want == Linux) || (a.MetricsAt != nil) != (want == Linux) {
+			t.Fatalf("invalid target or snapshot for asset %d: %+v %+v", a.ID, targets[i], a)
+		}
+	}
+	dashboard, err := BuildOverview(ctx, store, func(_ context.Context, id int64) (bool, error) { return id >= 6 && id != 13, nil }, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := dashboard.Top
+	if top.LinuxTotalCount != 2 || top.LinuxFreshCount != 2 {
+		t.Fatalf("expected 2 / 2, got %+v", top)
+	}
+	for _, list := range [][]ResourceRank{top.CPU, top.Load, top.Disk, top.Memory, top.Bandwidth} {
+		if len(list) != 2 || list[0].AssetID == list[1].AssetID {
+			t.Fatalf("bad ranking: %+v", list)
+		}
+		for _, r := range list {
+			if r.AssetID != 6 && r.AssetID != 7 {
+				t.Fatalf("unexpected asset: %d", r.AssetID)
+			}
+		}
+	}
+
 	// Hard deletion cascades only the tiny monitor state row.
 	if err := db.Exec("DELETE FROM assets WHERE id=1").Error; err != nil {
 		t.Fatal(err)

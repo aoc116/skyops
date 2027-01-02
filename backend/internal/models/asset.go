@@ -136,25 +136,56 @@ func (a *Asset) MetadataString(key string) string {
 	return result
 }
 
-func (a *Asset) IsLinuxSSHAsset() bool {
+type AssetPlatform string
+
+const (
+	PlatformLinux   AssetPlatform = "linux"
+	PlatformWindows AssetPlatform = "windows"
+	PlatformOther   AssetPlatform = "other"
+)
+
+// RemotePlatform is shared by SSH collection, asset responses and monitoring.
+// Read identity labels independently: a Windows marker must not be hidden by
+// an empty or conflicting alias. Free text such as descriptions is not an OS.
+func (a *Asset) RemotePlatform() AssetPlatform {
 	if a == nil {
-		return false
+		return PlatformOther
 	}
-
-	osName := strings.ToLower(strings.TrimSpace(a.MetadataString("os")))
-	if osName == "" {
-		osName = strings.ToLower(strings.TrimSpace(a.MetadataString("os_type")))
+	kind := strings.ToLower(strings.TrimSpace(string(a.Type)))
+	explicitLinux, thirdParty := false, false
+	for _, label := range []string{kind, a.Provider, a.MetadataString("os"), a.MetadataString("os_type"),
+		a.MetadataString("protocol"), a.MetadataString("remote_protocol"), a.MetadataString("platform")} {
+		for _, token := range strings.FieldsFunc(strings.ToLower(label), func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+		}) {
+			if strings.HasPrefix(token, "windows") || strings.HasPrefix(token, "rdp") || token == "win" ||
+				(len(token) > 3 && strings.HasPrefix(token, "win") && token[3] >= '0' && token[3] <= '9') {
+				return PlatformWindows
+			}
+			switch token {
+			case "linux", "ubuntu", "debian", "centos", "rocky", "alpine", "rhel", "fedora", "alma", "almalinux":
+				explicitLinux = true
+			case "bt", "btpanel", "baota", "panel", "1panel", "cdn", "skycdn", "database", "db", "mysql", "postgres", "postgresql", "redis", "mongodb", "network", "router", "switch", "firewall", "snmp", "darwin", "macos", "freebsd":
+				thirdParty = true
+			}
+		}
 	}
-	if osName == "windows" {
-		return false
+	if a.Port != nil && *a.Port == 3389 && !explicitLinux {
+		return PlatformWindows
 	}
-
-	switch strings.ToLower(strings.TrimSpace(string(a.Type))) {
+	if thirdParty {
+		return PlatformOther
+	}
+	switch kind {
 	case "server", "cloud", "linux", "linux_ssh", "ssh", "linux_server":
-		return true
+		return PlatformLinux
 	default:
-		return false
+		return PlatformOther
 	}
+}
+
+func (a *Asset) IsLinuxSSHAsset() bool {
+	return a.RemotePlatform() == PlatformLinux
 }
 
 func (a *Asset) MetadataJSON() json.RawMessage {
